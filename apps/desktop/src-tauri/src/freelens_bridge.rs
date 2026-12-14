@@ -20,10 +20,10 @@ use http::Request;
 use kube::api::{Api, ApiResource, DynamicObject, LogParams};
 use kube::runtime::watcher::{self, Config as WatcherConfig, Event};
 use kube::runtime::WatchStreamExt;
+use serde_json::{json, Value};
 use srelens_kube::client_cache::ClientCache;
 use srelens_kube::connect::request_timeout;
 use srelens_kube::k8s_openapi::api::core::v1::Pod;
-use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -98,7 +98,12 @@ fn validate_api_path(path: &str) -> Result<(), String> {
     if !allowed {
         return Err(format!("not a Kubernetes API path: {path}"));
     }
-    if path.contains("..") || path.contains("://") || path.contains('\\') || path.contains('\n') || path.contains('\r') {
+    if path.contains("..")
+        || path.contains("://")
+        || path.contains('\\')
+        || path.contains('\n')
+        || path.contains('\r')
+    {
         return Err("invalid characters in API path".to_string());
     }
     Ok(())
@@ -122,7 +127,11 @@ pub async fn freelens_kube_get(
     });
 
     if wants_watch {
-        return Ok(failure(400, "watch requests are served by freelens_kube_watch", "BadRequest"));
+        return Ok(failure(
+            400,
+            "watch requests are served by freelens_kube_watch",
+            "BadRequest",
+        ));
     }
 
     let client = cache.get(&context).await?;
@@ -131,7 +140,11 @@ pub async fn freelens_kube_get(
     // a bare path that ends in /log is still safe to fetch as JSON here only
     // when it is not a log stream, so leave /log paths to the dedicated command.
     if pathname.ends_with("/log") {
-        return Ok(failure(400, "pod logs are served by k8s.podLogs / freelens_kube_logs", "BadRequest"));
+        return Ok(failure(
+            400,
+            "pod logs are served by k8s.podLogs / freelens_kube_logs",
+            "BadRequest",
+        ));
     }
 
     let request = Request::get(&path)
@@ -141,7 +154,11 @@ pub async fn freelens_kube_get(
     match tokio::time::timeout(request_timeout(), client.request::<Value>(request)).await {
         Ok(Ok(body)) => Ok(KubeResponse { status: 200, body }),
         Ok(Err(error)) => kube_error_response(error),
-        Err(_) => Ok(failure(504, "the cluster did not answer in time", "Timeout")),
+        Err(_) => Ok(failure(
+            504,
+            "the cluster did not answer in time",
+            "Timeout",
+        )),
     }
 }
 
@@ -201,7 +218,11 @@ fn parse_watch_target(path: &str) -> Result<WatchTarget, String> {
     let (group, version, rest) = if segments.first() == Some(&"api") && segments.len() >= 3 {
         (String::new(), segments[1].to_string(), &segments[2..])
     } else if segments.first() == Some(&"apis") && segments.len() >= 4 {
-        (segments[1].to_string(), segments[2].to_string(), &segments[3..])
+        (
+            segments[1].to_string(),
+            segments[2].to_string(),
+            &segments[3..],
+        )
     } else {
         return Err(format!("not a watchable Kubernetes API path: {pathname}"));
     };
@@ -322,7 +343,10 @@ pub async fn freelens_kube_watch(
 
 /// Stops a watch started by `freelens_kube_watch`.
 #[tauri::command]
-pub fn freelens_kube_watch_stop(channel: String, tasks: State<'_, WatchTasks>) -> Result<(), String> {
+pub fn freelens_kube_watch_stop(
+    channel: String,
+    tasks: State<'_, WatchTasks>,
+) -> Result<(), String> {
     tasks.stop(&channel);
     Ok(())
 }
@@ -426,7 +450,10 @@ pub async fn freelens_kube_logs(
                     let text = String::from_utf8_lossy(chunk).into_owned();
                     let used = chunk.len();
                     stream.consume_unpin(used);
-                    if on_event.send(json!({ "kind": "chunk", "text": text })).is_err() {
+                    if on_event
+                        .send(json!({ "kind": "chunk", "text": text }))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -444,7 +471,10 @@ pub async fn freelens_kube_logs(
 
 /// Stops a log follow started by `freelens_kube_logs`.
 #[tauri::command]
-pub fn freelens_kube_logs_stop(channel: String, tasks: State<'_, WatchTasks>) -> Result<(), String> {
+pub fn freelens_kube_logs_stop(
+    channel: String,
+    tasks: State<'_, WatchTasks>,
+) -> Result<(), String> {
     tasks.stop(&channel);
     Ok(())
 }
@@ -466,7 +496,10 @@ mod tests {
     #[test]
     fn watch_targets_parse_core_and_group_paths() {
         assert_eq!(
-            parse_watch_target("/api/v1/namespaces/default/pods?watch=true&labelSelector=app%3Dweb").unwrap(),
+            parse_watch_target(
+                "/api/v1/namespaces/default/pods?watch=true&labelSelector=app%3Dweb"
+            )
+            .unwrap(),
             WatchTarget {
                 group: String::new(),
                 version: "v1".into(),
@@ -488,7 +521,9 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_watch_target("/api/v1/nodes?watch=true&fieldSelector=metadata.name%3Dnode-1").unwrap().field_selector,
+            parse_watch_target("/api/v1/nodes?watch=true&fieldSelector=metadata.name%3Dnode-1")
+                .unwrap()
+                .field_selector,
             Some("metadata.name=node-1".into())
         );
         assert!(parse_watch_target("/apis/apps/v1/namespaces/default/deployments/web").is_err());
