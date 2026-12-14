@@ -1,0 +1,51 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Copyright (c) OpenLens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+import { URL } from "node:url";
+import { getInjectable, lifecycleEnum } from "@ogre-tools/injectable";
+import statInjectable from "../../../../main/fs/stat.injectable";
+import loadValidatedClusterConfigInjectable from "../../../../main/kube-helpers/load-validated-config-from-file.injectable";
+
+import type { Cluster } from "../../../../common/cluster/cluster";
+
+interface ClusterApiUrlState {
+  url: URL;
+  lastReadMtimeMs: number;
+}
+
+const clusterApiUrlInjectable = getInjectable({
+  id: "cluster-api-url",
+  instantiate: (di, cluster): (() => Promise<URL>) => {
+    const loadValidatedClusterConfig = di.inject(loadValidatedClusterConfigInjectable);
+    const stat = di.inject(statInjectable);
+
+    let state: ClusterApiUrlState | undefined;
+
+    return async () => {
+      const stats = await stat(cluster.kubeConfigPath.get());
+
+      if (!state || stats.mtimeMs > state.lastReadMtimeMs) {
+        const result = await loadValidatedClusterConfig(cluster);
+
+        if (result.error) {
+          throw result.error;
+        }
+
+        state = {
+          url: new URL(result.cluster.server),
+          lastReadMtimeMs: stats.mtimeMs,
+        };
+      }
+
+      return state.url;
+    };
+  },
+  lifecycle: lifecycleEnum.keyedSingleton({
+    getInstanceKey: (di, cluster: Cluster) => cluster.id,
+  }),
+});
+
+export default clusterApiUrlInjectable;

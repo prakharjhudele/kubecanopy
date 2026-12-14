@@ -1,0 +1,29 @@
+[package]
+name = "srelens-capability"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "0.8"
+thiserror = "1"
+# Scrubbing the values redaction hid out of an error message replaces many
+# needles in one pass; a scan per value made recording a denied call quadratic
+# in the number of arguments (#625).
+aho-corasick = "1.1.5"
+# A repo URL in an audited argument carries its credentials in the userinfo
+# and in query parameters; keeping the rest of the URL readable means taking
+# it apart properly rather than with a regex.
+url = "2"
+# A dashboard card's date predicates (#540) read RFC 3339 timestamps. Already in
+# the workspace through kube; no clock feature, since the caller supplies now.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+# YAML goes through `yaml.rs` and nowhere else (#1111). serde-saphyr is a parser
+# in safe Rust; indexmap keeps a mapping in the order it was read.
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
+indexmap = { version = "2", features = ["serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+serde = { version = "1", features = ["derive"] }

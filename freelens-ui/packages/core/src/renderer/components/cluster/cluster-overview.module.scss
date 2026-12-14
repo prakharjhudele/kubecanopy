@@ -1,0 +1,35 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Copyright (c) OpenLens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+// The information strip sits above the grid rather than in it: the grid places the blocks of
+// the overview automatically, in as many columns as there are blocks.
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--margin) * 2);
+  height: 100%;
+}
+
+.ClusterOverview {
+  position: relative;
+  flex-grow: 1;
+  min-height: 650px;
+  display: grid;
+  grid-gap: calc(var(--margin) * 2);
+  grid-template-areas:
+    "barcharts piechars"
+    "issues issues";
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  grid-template-rows:
+    [row1-start] 1fr
+    [row2-start] 1fr;
+
+  @media (max-width: 1150px) {
+    grid-template-columns: minmax(500px, 1fr);
+    grid-template-rows: 1fr;
+    grid-template-areas: none;
+  }
+}

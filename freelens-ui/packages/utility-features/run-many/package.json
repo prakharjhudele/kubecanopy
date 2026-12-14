@@ -1,0 +1,46 @@
+{
+  "name": "@freelensapp/run-many",
+  "version": "2.2.0-0",
+  "private": true,
+  "description": "A package containing runMany and runManySync",
+  "homepage": "https://freelens.app",
+  "bugs": {
+    "url": "https://github.com/freelensapp/freelens/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/freelensapp/freelens.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "author": {
+    "name": "Freelens Authors",
+    "email": "freelens@freelens.app"
+  },
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "scripts": {
+    "clean:dist": "pnpm dlx rimraf@6.1.5 dist",
+    "test:unit": "vitest run -c ../../../vitest.config.mts --project @freelensapp/run-many"
+  },
+  "dependencies": {
+    "@freelensapp/type-fest": "workspace:^",
+    "@freelensapp/utilities": "workspace:^",
+    "uuid": "catalog:"
+  },
+  "devDependencies": {
+    "@async-fn/vitest": "catalog:",
+    "@freelensapp/test-utils": "workspace:^",
+    "@freelensapp/typescript": "workspace:^",
+    "@ogre-tools/fp": "catalog:",
+    "@ogre-tools/injectable": "catalog:",
+    "@types/node": "catalog:",
+    "jsdom": "catalog:",
+    "mobx": "catalog:",
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

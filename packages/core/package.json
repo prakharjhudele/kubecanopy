@@ -1,0 +1,44 @@
+{
+  "name": "@srelens/core",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react.ts",
+    "./transport": "./src/transport/transport.ts",
+    "./platform": "./src/transport/platform.ts",
+    "./webTransport": "./src/transport/webTransport.ts",
+    "./wsClient": "./src/transport/wsClient.ts",
+    "./lib/*": "./src/lib/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@peculiar/x509": "^2.0.0",
+    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/plugin-process": "^2.3.1",
+    "ajv": "8.20.0",
+    "asn1js": "^3.0.10",
+    "pkijs": "^3.4.3",
+    "reflect-metadata": "^0.2.2",
+    "yaml": "^2.9.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.2.17",
+    "@vitest/coverage-v8": "^4.1.12",
+    "jsdom": "^24.0.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "typescript": "^7.0.2",
+    "vite": "^6.4.5",
+    "vitest": "^4.1.12"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  }
+}

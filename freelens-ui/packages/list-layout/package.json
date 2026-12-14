@@ -1,0 +1,37 @@
+{
+  "name": "@freelensapp/list-layout",
+  "version": "2.2.0-0",
+  "private": true,
+  "description": "Injection tokens for list layout",
+  "homepage": "https://freelens.app",
+  "bugs": {
+    "url": "https://github.com/freelensapp/freelens/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/freelensapp/freelens.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "author": {
+    "name": "Freelens Authors",
+    "email": "freelens@freelens.app"
+  },
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "scripts": {
+    "clean:dist": "pnpm dlx rimraf@6.1.5 dist"
+  },
+  "dependencies": {
+    "@ogre-tools/injectable": "catalog:"
+  },
+  "devDependencies": {
+    "@freelensapp/kube-object": "workspace:^",
+    "@freelensapp/typescript": "workspace:^",
+    "@freelensapp/utilities": "workspace:^"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

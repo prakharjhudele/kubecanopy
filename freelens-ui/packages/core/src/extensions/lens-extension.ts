@@ -1,0 +1,142 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Copyright (c) OpenLens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+import { disposer } from "@freelensapp/utilities";
+import { action, computed, observable } from "mobx";
+
+import type { ProtocolHandlerRegistration } from "../common/protocol-handler/registration";
+import type { Logger } from "./common-api";
+import type { InstalledExtension, LensExtensionId, LensExtensionManifest } from "./installed-extension";
+
+export const Disposers = Symbol("disposers");
+
+export interface LensExtensionDependencies {
+  readonly logger: Logger;
+  /**
+   * Answers with the data folder of a store name, created. Main names the
+   * folder; the renderer asks main for it.
+   */
+  ensureHashedDirectoryForExtension: (storeName: string) => Promise<string>;
+}
+
+export class LensExtension {
+  readonly id: LensExtensionId;
+  readonly manifest: LensExtensionManifest;
+  readonly manifestPath: string;
+
+  get sanitizedExtensionId() {
+    return sanitizeExtensionName(this.name);
+  }
+
+  /**
+   * @ignore
+   */
+  protected readonly dependencies: LensExtensionDependencies;
+
+  protocolHandlers: ProtocolHandlerRegistration[] = [];
+
+  @observable private accessor _isEnabled = false;
+
+  @computed get isEnabled() {
+    return this._isEnabled;
+  }
+
+  /**
+   * @ignore
+   */
+  [Disposers] = disposer();
+
+  constructor(deps: LensExtensionDependencies, { id, manifest, manifestPath }: InstalledExtension) {
+    this.dependencies = deps;
+    this.id = id;
+    this.manifest = manifest as LensExtensionManifest;
+    this.manifestPath = manifestPath;
+  }
+
+  get name() {
+    return this.manifest.name;
+  }
+
+  get version() {
+    return this.manifest.version;
+  }
+
+  get description() {
+    return this.manifest.description;
+  }
+
+  // Name of extension for persisting data
+  get storeName() {
+    return this.manifest.storeName || this.name;
+  }
+
+  /**
+   * getExtensionFileFolder returns the path to an already created folder. This
+   * folder is for the sole use of this extension.
+   *
+   * Note: there is no security done on this folder, only obfuscation of the
+   * folder name.
+   */
+  async getExtensionFileFolder(): Promise<string> {
+    // storeName is read from the manifest and has a fallback to the manifest name, which equals id
+    return this.dependencies.ensureHashedDirectoryForExtension(this.storeName);
+  }
+
+  @action
+  async enable() {
+    if (this._isEnabled) {
+      return;
+    }
+
+    this._isEnabled = true;
+    this.dependencies.logger.info(`[EXTENSION]: enabled ${this.name}@${this.version}`);
+  }
+
+  @action
+  async disable() {
+    if (!this._isEnabled) {
+      return;
+    }
+
+    this._isEnabled = false;
+
+    try {
+      await this.onDeactivate();
+      this[Disposers]();
+      this.dependencies.logger.info(`[EXTENSION]: disabled ${this.name}@${this.version}`);
+    } catch (error) {
+      this.dependencies.logger.error(`[EXTENSION]: disabling ${this.name}@${this.version} threw an error: ${error}`);
+    }
+  }
+
+  async activate(): Promise<void> {
+    return this.onActivate();
+  }
+
+  protected onActivate(): Promise<void> | void {
+    return;
+  }
+
+  protected onDeactivate(): Promise<void> | void {
+    return;
+  }
+}
+
+export function sanitizeExtensionName(name: string) {
+  return name.replace("@", "").replace("/", "--");
+}
+
+export function getSanitizedPath(...parts: string[]) {
+  return parts.filter(Boolean).join("/").replace(/\/+/g, "/").replace(/\/$/, "");
+} // normalize multi-slashes (e.g. coming from page.id)
+
+export function extensionDisplayName(name: string, version: string) {
+  return `${name}@${version}`;
+}
+
+export function getExtensionId(name: string) {
+  return `sidebar-item-${name}`;
+}

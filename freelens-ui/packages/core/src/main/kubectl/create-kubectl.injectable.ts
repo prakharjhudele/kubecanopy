@@ -1,0 +1,57 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Copyright (c) OpenLens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+import { loggerInjectionToken } from "@freelensapp/logger";
+import { getInjectable } from "@ogre-tools/injectable";
+import directoryForKubectlBinariesInjectable from "../../common/app-paths/directory-for-kubectl-binaries/directory-for-kubectl-binaries.injectable";
+import getBasenameOfPathInjectable from "../../common/path/get-basename.injectable";
+import joinPathsInjectable from "../../common/path/join-paths.injectable";
+import bundledKubectlVersionInjectable from "../../common/vars/bundled-kubectl-version.injectable";
+import normalizedPlatformInjectable from "../../common/vars/normalized-platform.injectable";
+import userPreferencesStateInjectable from "../../features/user-preferences/common/state.injectable";
+import downloadBinaryInjectable from "../fetch/download-binary.injectable";
+import execFileInjectable from "../fs/exec-file.injectable";
+import unlinkInjectable from "../fs/unlink.injectable";
+import getDirnameOfPathInjectable from "../path/get-dirname.injectable";
+import kubectlBinaryNameInjectable from "./binary-name.injectable";
+import bundledKubectlBinaryPathInjectable from "./bundled-binary-path.injectable";
+import { Kubectl } from "./kubectl";
+import kubectlChecksumsInjectable from "./kubectl-checksums.injectable";
+import kubectlDownloadingNormalizedArchInjectable from "./normalized-arch.injectable";
+import kubectlVersionMapInjectable from "./version-map.injectable";
+
+import type { KubectlDependencies, KubectlOptions } from "./kubectl";
+
+export type CreateKubectl = (version: string, options?: KubectlOptions) => Kubectl;
+
+const createKubectlInjectable = getInjectable({
+  id: "create-kubectl",
+
+  instantiate: (di): CreateKubectl => {
+    const dependencies: KubectlDependencies = {
+      state: di.inject(userPreferencesStateInjectable),
+      directoryForKubectlBinaries: di.inject(directoryForKubectlBinariesInjectable),
+      normalizedDownloadArch: di.inject(kubectlDownloadingNormalizedArchInjectable),
+      normalizedDownloadPlatform: di.inject(normalizedPlatformInjectable),
+      kubectlBinaryName: di.inject(kubectlBinaryNameInjectable),
+      bundledKubectlBinaryPath: di.inject(bundledKubectlBinaryPathInjectable),
+      bundledKubectlVersion: di.inject(bundledKubectlVersionInjectable),
+      kubectlVersionMap: di.inject(kubectlVersionMapInjectable),
+      getKubectlChecksum: di.inject(kubectlChecksumsInjectable),
+      logger: di.inject(loggerInjectionToken),
+      downloadBinary: di.inject(downloadBinaryInjectable),
+      getDirnameOfPath: di.inject(getDirnameOfPathInjectable),
+      joinPaths: di.inject(joinPathsInjectable),
+      getBasenameOfPath: di.inject(getBasenameOfPathInjectable),
+      execFile: di.inject(execFileInjectable),
+      unlink: di.inject(unlinkInjectable),
+    };
+
+    return (version, options) => new Kubectl(dependencies, version, options);
+  },
+});
+
+export default createKubectlInjectable;

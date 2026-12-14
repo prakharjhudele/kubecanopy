@@ -1,0 +1,43 @@
+{
+  "name": "@freelensapp/cluster-sidebar",
+  "version": "2.2.0-0",
+  "private": true,
+  "description": "Injection tokens for adding new sidebar items within the Cluster View",
+  "homepage": "https://freelens.app",
+  "bugs": {
+    "url": "https://github.com/freelensapp/freelens/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/freelensapp/freelens.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "author": {
+    "name": "Freelens Authors",
+    "email": "freelens@freelens.app"
+  },
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "scripts": {
+    "clean:dist": "pnpm dlx rimraf@6.1.5 dist",
+    "test:unit": "vitest run -c ../../vitest.config.mts --project @freelensapp/cluster-sidebar"
+  },
+  "dependencies": {
+    "@freelensapp/feature-core": "workspace:^",
+    "@freelensapp/utilities": "workspace:^",
+    "@ogre-tools/injectable": "catalog:",
+    "@ogre-tools/injectable-extension-for-mobx": "catalog:",
+    "mobx": "catalog:"
+  },
+  "devDependencies": {
+    "@freelensapp/typescript": "workspace:^",
+    "es-toolkit": "catalog:",
+    "jsdom": "catalog:",
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

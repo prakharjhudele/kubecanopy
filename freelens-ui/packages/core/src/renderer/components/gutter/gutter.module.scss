@@ -1,0 +1,18 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Copyright (c) OpenLens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+@mixin gutterSize($sizeName, $size) {
+  .size-#{$sizeName} {
+    min-width: $size;
+    min-height: $size;
+  }
+}
+
+$baseline: 8px;
+
+@include gutterSize("sm", 2 * $baseline);
+@include gutterSize("md", 3 * $baseline);
+@include gutterSize("xl", 5 * $baseline);

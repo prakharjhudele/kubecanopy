@@ -1,0 +1,23 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Copyright (c) OpenLens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+import { onLoadOfApplicationInjectionToken } from "@freelensapp/application";
+import { getInjectable } from "@ogre-tools/injectable";
+import weblinksPersistentStorageInjectable from "../common/storage.injectable";
+
+const loadWeblinkStorageInjectable = getInjectable({
+  id: "load-weblink-storage",
+  instantiate: (di) => ({
+    run: () => {
+      const storage = di.inject(weblinksPersistentStorageInjectable);
+
+      return storage.loadAndStartSyncing();
+    },
+  }),
+  injectionToken: onLoadOfApplicationInjectionToken,
+});
+
+export default loadWeblinkStorageInjectable;

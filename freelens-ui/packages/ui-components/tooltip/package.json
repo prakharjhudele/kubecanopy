@@ -1,0 +1,53 @@
+{
+  "name": "@freelensapp/tooltip",
+  "version": "2.2.0-0",
+  "private": true,
+  "description": "Highly extendable tooltip in the Freelens.",
+  "homepage": "https://freelens.app",
+  "bugs": {
+    "url": "https://github.com/freelensapp/freelens/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/freelensapp/freelens.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "author": {
+    "name": "Freelens Authors",
+    "email": "freelens@freelens.app"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles": "./src/tooltip.scss"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "test:unit": "vitest run -c ../../../vitest.config.mts --project @freelensapp/tooltip"
+  },
+  "dependencies": {
+    "@freelensapp/utilities": "workspace:^",
+    "auto-bind": "catalog:",
+    "es-toolkit": "catalog:",
+    "mobx": "catalog:",
+    "mobx-react": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@freelensapp/typescript": "workspace:^",
+    "@testing-library/jest-dom": "catalog:",
+    "@testing-library/react": "catalog:",
+    "@testing-library/user-event": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "jsdom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

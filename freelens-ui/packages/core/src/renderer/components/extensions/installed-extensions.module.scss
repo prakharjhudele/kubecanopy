@@ -1,0 +1,17 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Copyright (c) OpenLens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+@reference "../app.scss";
+
+.noItemsIcon {
+  @apply opacity-10;
+  --size: 180px;
+}
+
+.notFound {
+  @apply flex items-center justify-center h-24;
+  color: var(--textColorDimmed);
+}

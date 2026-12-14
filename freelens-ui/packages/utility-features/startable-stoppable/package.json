@@ -1,0 +1,35 @@
+{
+  "name": "@freelensapp/startable-stoppable",
+  "version": "2.2.0-0",
+  "private": true,
+  "description": "TBD",
+  "homepage": "https://freelens.app",
+  "bugs": {
+    "url": "https://github.com/freelensapp/freelens/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/freelensapp/freelens.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "author": {
+    "name": "Freelens Authors",
+    "email": "freelens@freelens.app"
+  },
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "scripts": {
+    "clean:dist": "pnpm dlx rimraf@6.1.5 dist",
+    "test:unit": "vitest run -c ../../../vitest.config.mts --project @freelensapp/startable-stoppable"
+  },
+  "devDependencies": {
+    "@freelensapp/typescript": "workspace:^",
+    "jsdom": "catalog:",
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

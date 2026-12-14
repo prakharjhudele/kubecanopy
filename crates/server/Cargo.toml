@@ -1,0 +1,41 @@
+[package]
+name = "srelens-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+srelens-capability = { path = "../capability" }
+srelens-kube = { path = "../kube" }
+kube = { version = "4", default-features = false, features = ["config"] }
+srelens-registry = { path = "../registry" }
+srelens-streams = { path = "../streams" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `sync`: each user's app-inventory lock is a tokio mutex taken from blocking tasks.
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "signal", "sync"] }
+axum = { version = "0.7", features = ["ws"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
+futures = "0.3"
+rust-embed = "8"
+mime_guess = "2"
+aes-gcm = "0.10"
+hex = "0.4"
+getrandom = "0.2"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+async-trait = "0.1"
+openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = "0.6"
+
+[[bin]]
+name = "srelens-server"
+path = "src/bin/srelens-server.rs"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+tower = { version = "0.5", features = ["util"] }
+schemars = "0.8"
+tempfile = "3"

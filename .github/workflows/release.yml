@@ -1,0 +1,1507 @@
+name: Release
+
+# dev  branch  -> rolling pre-release tagged `srelens-v<version>-<run>`. NOT built
+#                 on every push: a dev release is cut once a day (see the cron
+#                 below) or on demand via "Run workflow". If nothing has landed
+#                 since the last dev pre-release the run skips the build, so we
+#                 don't burn an Apple notarization request on an identical
+#                 binary. A manual run can override that with `force`.
+# main branch  -> the version is derived AUTOMATICALLY from Conventional Commits
+#                 since the last stable tag (feat -> minor, fix/perf -> patch,
+#                 BREAKING CHANGE or `!` -> major, or minor while still on 0.x).
+#                 The version files are bumped +
+#                 committed back to main with [skip ci], then a stable
+#                 `srelens-v<version>` release is built. No manual bump needed; if
+#                 there are no releasable commits the release is skipped.
+on:
+  push:
+    branches: [main]
+  # Once-a-day dev pre-release at 18:00 UTC. Scheduled runs always use the
+  # default branch (dev). Skipped automatically when nothing has landed since
+  # the last dev pre-release.
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Release even if nothing changed since the last dev pre-release'
+        type: boolean
+        default: false
+
+# Don't cancel an in-flight release run (it could leave partial assets).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# Read-only by default; the jobs that publish declare `contents: write` for
+# themselves (#38). A job added later therefore starts with no write access
+# rather than silently inheriting it.
+permissions:
+  contents: read
+
+jobs:
+  # Auto-versioning (main only): compute the next semver from Conventional
+  # Commits, bump the version files, and commit the bump back to main ([skip ci]
+  # so it doesn't re-trigger). Outputs the new version + whether to release.
+  version:
+    runs-on: ubuntu-22.04
+    # Commits the version bump back to main.
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.compute.outputs.version }}
+      release: ${{ steps.compute.outputs.release }}
+      notes: ${{ steps.compute.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Compute + commit next version
+        id: compute
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Dev branch: derive a monotonic pre-release version that sorts ABOVE the
+          # current stable (semver prereleases sort below their release, so we bump
+          # the patch first): 0.1.0 -> 0.1.1-<run>. The prerelease identifier must be
+          # numeric-only (and <= 65535) so the Windows MSI target accepts it, so we
+          # use the run number alone. Not committed; the build job writes it into
+          # the version files locally before building.
+          if [ "${{ github.ref_name }}" != "main" ]; then
+            # Nothing new since the last dev pre-release? Skip — rebuilding the
+            # same tree yields an identical app and costs an Apple notarization
+            # request, which is what we're economizing. `force` (manual runs
+            # only) overrides; inputs.force is empty on schedule/push events, so
+            # the check applies there.
+            LAST_DEV_TAG=$(git for-each-ref --sort=-creatordate --format='%(refname:short)' 'refs/tags/srelens-v*' \
+              | grep -vE '^srelens-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+            if [ "${{ inputs.force }}" != "true" ] && [ -n "$LAST_DEV_TAG" ]; then
+              LAST_SHA=$(git rev-list -n 1 "$LAST_DEV_TAG" 2>/dev/null || true)
+              if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" = "$(git rev-parse HEAD)" ]; then
+                echo "release=false" >> "$GITHUB_OUTPUT"
+                echo "No new commits since ${LAST_DEV_TAG} — skipping dev release."
+                exit 0
+              fi
+              echo "Changes since ${LAST_DEV_TAG}:"
+              git log --oneline "${LAST_DEV_TAG}..HEAD" || true
+            fi
+            CUR=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+            BASE=${CUR%%-*}
+            NEXT=$(node -e 'const p=process.argv[1].split(".").map(Number);p[2]++;process.stdout.write(p.join("."))' "$BASE")
+            DEVV="${NEXT}-${GITHUB_RUN_NUMBER}"
+            # The pre-release body, composed before the build so the build can
+            # carry it (#926): Settings › Updates then shows the installed
+            # build's notes without spending GitHub's 60-an-hour API allowance.
+            {
+              echo "notes<<__NOTES_EOF__"
+              echo "Development pre-release — unstable, not for production."
+              echo ""
+              echo "**Commit:** \`${GITHUB_SHA}\`"
+              echo "**Built:** $(date -u '+%Y-%m-%d %H:%M UTC')"
+              echo ""
+              echo "### Recent changes"
+              git log -15 --no-merges --pretty='- %s (%h)'
+              echo "__NOTES_EOF__"
+            } >> "$GITHUB_OUTPUT"
+            echo "version=$DEVV" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "Dev build version: $DEVV"
+            exit 0
+          fi
+          # Latest STABLE tag only (srelens-vX.Y.Z with no prerelease suffix).
+          LAST_TAG=$(git tag --list 'srelens-v*' | grep -E '^srelens-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          RANGE=""
+          [ -n "$LAST_TAG" ] && RANGE="${LAST_TAG}..HEAD"
+          SUBJECTS=$(git log --no-merges --pretty=%B ${RANGE})
+          # Each pattern also accepts a leading "* " so a SQUASH-merged
+          # dev→main promotion still releases: GitHub's default squash message
+          # lists the squashed commits as "* <subject>" bullets in the body,
+          # and without this the only commit in range would be the
+          # non-conventional "release: ..." subject itself — BUMP=none, and
+          # the entire release (desktop, docker, AUR) silently skips. The
+          # documented path is still a plain merge commit; this is the
+          # backstop for the wrong button.
+          CUR=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          # A stable run that pushed its bump and then failed leaves main at a
+          # version no release was published for, so no tag names it. Release
+          # that version again instead of bumping past it: v0.16.0 failed that
+          # way, and merging its fix bumped main to 0.17.0, a release nobody
+          # got. The notes still cover everything since the last published tag.
+          RETRY=""
+          if [ -n "$LAST_TAG" ] && ! git rev-parse -q --verify "refs/tags/srelens-v$CUR" >/dev/null; then
+            RETRY=yes
+          fi
+          if echo "$SUBJECTS" | grep -qiE '(^|[[:space:]])BREAKING[ -]CHANGE' \
+             || echo "$SUBJECTS" | grep -qE '^(\* )?[a-z]+(\([^)]*\))?!:'; then
+            # Semver treats 0.x as unstable, so a breaking change there is a
+            # minor bump. Without this the first `!` subject on a 0.x line
+            # silently cuts 1.0.0 (#613): going 1.0 is a decision, not a side
+            # effect of a commit subject.
+            if [ "${CUR%%.*}" = "0" ]; then BUMP=minor; else BUMP=major; fi
+          elif echo "$SUBJECTS" | grep -qE '^(\* )?feat(\([^)]*\))?:'; then
+            BUMP=minor
+          elif echo "$SUBJECTS" | grep -qE '^(\* )?(fix|perf)(\([^)]*\))?:'; then
+            BUMP=patch
+          else
+            BUMP=none
+          fi
+          echo "Detected bump since ${LAST_TAG:-<start>}: $BUMP"
+          # Retried only when that version is at least the step the commits
+          # since the last release need: a breaking change that landed after a
+          # failed patch release must not ship as that patch.
+          if [ -n "$RETRY" ] && [ "$BUMP" != "none" ] && ! node -e '
+              const [last, cur, kind] = process.argv.slice(1);
+              const need = last.split(".").map(Number);
+              if (kind === "major") { need[0]++; need[1] = 0; need[2] = 0; }
+              else if (kind === "minor") { need[1]++; need[2] = 0; }
+              else { need[2]++; }
+              const have = cur.split(".").map(Number);
+              const i = [0, 1, 2].find((k) => have[k] !== need[k]);
+              process.exit(i === undefined || have[i] > need[i] ? 0 : 1);
+            ' "${LAST_TAG#srelens-v}" "$CUR" "$BUMP"; then
+            RETRY=""
+          fi
+          if [ "$BUMP" = "none" ] && [ -z "$RETRY" ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "No releasable (feat/fix/perf/breaking) commits — skipping release."
+            exit 0
+          fi
+          if [ -n "$RETRY" ]; then
+            NEW="$CUR"
+            echo "srelens-v$CUR was bumped to but never published — releasing it again, unbumped."
+          else
+            NEW=$(node -e 'const p=process.argv[1].split(".").map(Number);const k=process.argv[2];if(k==="major"){p[0]++;p[1]=0;p[2]=0}else if(k==="minor"){p[1]++;p[2]=0}else{p[2]++}process.stdout.write(p.join("."))' "$CUR" "$BUMP")
+            echo "Releasing $CUR -> $NEW"
+            node -e '
+              const fs=require("fs");const v=process.argv[1];
+              const sub=(p,re,to)=>{const s=fs.readFileSync(p,"utf8");const n=s.replace(re,to);if(n===s)throw new Error("no version match in "+p);fs.writeFileSync(p,n)};
+              sub("apps/desktop/src-tauri/tauri.conf.json",/("version":\s*)"[^"]+"/,`$1"${v}"`);
+              // Every crate inherits [workspace.package].version from the root
+              // Cargo.toml (src-tauri included), so ONE Cargo bump versions the
+              // whole workspace — the server binary, the MCP serverInfo, all of
+              // it — and the lock updates every srelens-* member, and srectl, to match.
+              sub("Cargo.toml",/^version = "[^"]+"/m,`version = "${v}"`);
+              sub("Cargo.lock",/(name = "(?:srelens-[a-z-]+|srectl)"\r?\nversion = ")[^"]+(")/g,`$1${v}$2`);
+            ' "$NEW"
+          fi
+          # Grouped changelog for the release body. The Conventional Commit type
+          # is dropped (the section heading already says Features / Fixes) but
+          # the SCOPE is kept as a bold lead-in: without it, subjects written to
+          # follow a scope read as context-free fragments in the release notes
+          # and the in-app updater — "full action coverage, capability audit,
+          # and smarter ranking" tells a user nothing that "**palette:** ..."
+          # does. Line 1 handles scoped commits, line 2 unscoped ones.
+          strip='s/^[a-z]+\(([^)]*)\)!?:[[:space:]]*/**\1:** /; s/^[a-z]+!?:[[:space:]]*//'
+          # Subjects, plus "* <subject>" bullets from commit BODIES — the shape
+          # GitHub's squash merge records the squashed commits in. Without the
+          # bullets, a squash-merged promotion (whose only subject is the
+          # non-conventional "release: ..." title) would pass the bump gate
+          # above but publish a release with EMPTY notes. Plain body prose
+          # stays excluded: only "* "-bulleted, type-prefixed lines qualify.
+          SOURCES=$( { git log --no-merges --pretty=%s ${RANGE}; \
+                       git log --no-merges --pretty=%b ${RANGE} | sed -nE 's/^\* ([a-z]+(\([^)]*\))?!?:.*)$/\1/p'; } )
+          FEATS=$(echo "$SOURCES" | grep -E '^feat' | sed -E "$strip" | sed 's/^/- /' || true)
+          FIXES=$(echo "$SOURCES" | grep -E '^(fix|perf)' | sed -E "$strip" | sed 's/^/- /' || true)
+          {
+            echo "notes<<__NOTES_EOF__"
+            [ -n "$FEATS" ] && printf '### Features\n%s\n\n' "$FEATS"
+            [ -n "$FIXES" ] && printf '### Fixes\n%s\n\n' "$FIXES"
+            echo "__NOTES_EOF__"
+          } >> "$GITHUB_OUTPUT"
+          if [ -z "$RETRY" ]; then
+            git config user.name "release-bot"
+            git config user.email "release-bot@users.noreply.github.com"
+            git commit -am "chore(release): srelens-v${NEW} [skip ci]"
+            git push origin HEAD:main
+          fi
+          echo "version=$NEW" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  # Publish the srelens web image to GHCR (multi-arch) whenever the version
+  # job determined there's something to release — mirrors the desktop build's
+  # release gate, independent of the (long) desktop matrix below.
+  #
+  # ONE ARCHITECTURE PER NATIVE RUNNER, joined into a manifest by the job below.
+  # This used to be a single job building linux/amd64,linux/arm64 with QEMU, but
+  # the image compiles the server from source (see Dockerfile) and emulating a
+  # Rust release build is punishing: the last such run took 1h44m, against ~12
+  # minutes for all four desktop targets including Apple notarization. Worse, it
+  # serialized releases — `concurrency: release-<ref>` meant the next stable cut
+  # sat pending behind it. arm64 runners are free for public repos, so the arm
+  # leg now compiles natively instead of instruction-by-instruction.
+  #
+  # Each leg pushes by DIGEST only (no tag): two jobs pushing the same tag would
+  # race, with the loser's architecture silently dropped from the result.
+
+  # Full-tier WebDriver smoke (issue #30): the fast subset gates every PR in
+  # ci.yml; stable releases additionally run the full path — exec into the
+  # fixture pod and a real port-forward round-trip — against the built app.
+  # Runs only for main (stable) releases; dev pre-releases rely on the PR
+  # gate. A failure fails the workflow run loudly; the desktop build matrix
+  # is deliberately not serialized behind this (~15 min) job, so it is the
+  # red X on the release run, not a publish blocker.
+  smoke-full:
+    name: smoke (webdriver, full)
+    needs: version
+    if: needs.version.outputs.release == 'true' && github.ref_name == 'main'
+    runs-on: ubuntu-22.04
+    # Builds and drives the app against kind; touches nothing in the repo.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Linux dependencies
+        run: |
+          # Third-party repos the runner image ships, dropped for the reason
+          # in ci.yml's backend job: an outage in one of them fails
+          # `apt-get update` for everyone, and this build uses none of them.
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.* \
+                     /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libssl-dev \
+            build-essential \
+            webkit2gtk-driver \
+            xvfb
+      # No `version:` — `pnpm/action-setup` reads `packageManager` from
+      # package.json. One source of truth: a second one here is how local
+      # ended up on pnpm 11 while CI ran 9, which silently dropped the CVE
+      # overrides from the lockfile on every local install.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+      # custom-protocol makes the debug binary serve the EMBEDDED frontend
+      # dist; without it the WebView tries the Vite dev server and the whole
+      # window is just "Could not connect to localhost" (first live run's
+      # failure screenshot).
+      - name: Build the app binary
+        run: cargo build -p srelens-desktop --features custom-protocol --profile ci-smoke
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: srelens-e2e
+      - name: Full smoke suite through the real app
+        env:
+          SRELENS_E2E_CONTEXT: kind-srelens-e2e
+          SRELENS_SMOKE_FULL: "1"
+          SRELENS_SMOKE_APP: ${{ github.workspace }}/target/ci-smoke/srelens
+          SRELENS_SMOKE_ARTIFACTS: ${{ runner.temp }}/smoke-artifacts
+        # A screen the 1440x900 window fits on; see the same step in ci.yml.
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            cargo test -p srelens-desktop --features custom-protocol --profile ci-smoke --test webdriver_smoke -- --ignored --nocapture
+      - name: Upload failure artifacts (screenshot + app logs)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-full-failure-artifacts
+          path: ${{ runner.temp }}/smoke-artifacts
+          if-no-files-found: ignore
+
+  docker:
+    name: docker image (${{ matrix.arch }})
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Stamp the release version into the workspace before the image builds:
+      # every crate inherits [workspace.package].version, and without this the
+      # server binary in the image reports the committed placeholder instead
+      # of the released version — on main this job checks out the pre-bump
+      # push sha (the version job's bump commit lands after), and on dev the
+      # pre-release version is never committed at all.
+      - name: Set build version
+        shell: bash
+        run: |
+          V="${{ needs.version.outputs.version }}"
+          node -e '
+            const fs=require("fs");const v=process.argv[1];
+            const sub=(p,re,to)=>{const s=fs.readFileSync(p,"utf8");if(!re.test(s))throw new Error("no version field in "+p);fs.writeFileSync(p,s.replace(re,to))};
+            sub("Cargo.toml",/^version = "[^"]+"/m,`version = "${v}"`);
+            sub("Cargo.lock",/(name = "(?:srelens-[a-z-]+|srectl)"\r?\nversion = ")[^"]+(")/g,`$1${v}$2`);
+          ' "$V"
+          echo "Docker build version: $V"
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/srelens/srelens,push-by-digest=true,name-canonical=true,push=true
+          # Per-arch cache scope: a shared scope would have the two legs
+          # overwrite each other's layers on every run, costing the cache hit
+          # this is meant to provide.
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+      - name: Export digest
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          if [ -z "$digest" ]; then
+            echo "::error::build produced no digest for ${{ matrix.arch }}"
+            exit 1
+          fi
+          touch "/tmp/digests/${digest#sha256:}"
+      - name: Upload digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Join the per-arch images into one multi-arch tag. Split from the build jobs
+  # so the tag appears only once BOTH architectures are published — a partial
+  # manifest would serve amd64 users an image while arm64 pulls 404.
+  docker-manifest:
+    name: docker manifest
+    needs: [version, docker]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: /tmp/digests
+          pattern: docker-digest-*
+          merge-multiple: true
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create and push manifest
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.version.outputs.version }}"
+          IMAGE=ghcr.io/srelens/srelens
+          TAGS=(-t "${IMAGE}:${VERSION}")
+          # `latest` only for stable releases on main.
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            TAGS+=(-t "${IMAGE}:latest")
+          fi
+          cd /tmp/digests
+          # Both legs must have landed; an empty or short list means a silent
+          # partial publish, which is exactly what this job exists to prevent.
+          count=$(ls -1 | wc -l)
+          if [ "$count" -ne 2 ]; then
+            echo "::error::expected 2 per-arch digests, found ${count}"
+            ls -la
+            exit 1
+          fi
+          docker buildx imagetools create "${TAGS[@]}" $(printf "${IMAGE}@sha256:%s " *)
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+
+  build:
+    needs: version
+    # Run only when the version job decided to release. On main that's when
+    # there are releasable commits; on dev that's a scheduled/manual run with
+    # new commits since the last dev pre-release (or a forced run).
+    if: ${{ always() && needs.version.result == 'success' && needs.version.outputs.release == 'true' }}
+    permissions:
+      contents: write
+    env:
+      # macOS signing + notarization switch on automatically once the FULL
+      # Apple secret set is present; with anything less the build stays
+      # unsigned rather than failing on a partial configuration.
+      ENABLE_MAC_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+      # The profile behind Touch ID's App ID entitlement (#819); see the
+      # signing step below.
+      HAS_MAC_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE != '' }}
+      # Libraries the AppImage must NOT bundle (#111) — see the seed step below.
+      # Single source of truth: the build passes this to linuxdeploy, and the
+      # post-build assert greps for the same pattern. Keep them in lockstep.
+      APPIMAGE_EXCLUDED_LIBS: "libwayland-*"
+      # Immutable linuxdeploy release (NOT the rolling `continuous` tag, whose
+      # asset is rebuilt by a monthly upstream cron and would break this pin —
+      # and every release with it — without a single upstream commit).
+      #
+      # Bumping this adopts upstream's baked-in excludelist wholesale, which can
+      # silently stop bundling libraries beyond the ones named here (it already
+      # covers libwayland-client and libpipewire-0.3). Diff that list before
+      # moving the pin; the assert below only guards the Wayland case.
+      LINUXDEPLOY_RELEASE: "1-alpha-20251107-1"
+      LINUXDEPLOY_SHA256: "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"
+      # Set for a pre-release version (every dev build, X.Y.Z-<run>), which
+      # then ships no rpm (#1026). '-' separates an RPM's Version from its
+      # Release, and since @tauri-apps/cli 2.12 the bundler refuses such a
+      # Version outright, failing the whole Linux leg. Drop this once a CLI
+      # release carries tauri-apps/tauri#16336. Stable X.Y.Z keeps its rpm.
+      SKIP_RPM: ${{ contains(needs.version.outputs.version, '-') && 'true' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest      # Apple Silicon
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --config src-tauri/macos-launcher.conf.json
+          - platform: macos-latest      # Intel
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --config src-tauri/macos-launcher.conf.json
+          - platform: ubuntu-22.04      # Linux
+            target: ''
+            args: ''
+          - platform: windows-latest    # Windows
+            target: ''
+            args: ''
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # On main, the version job already pushed the bump commit — build it.
+          ref: ${{ github.ref_name == 'main' && 'main' || github.sha }}
+
+      # Tauri v2 build dependencies.
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          # Third-party repos the runner image ships, dropped for the reason
+          # in ci.yml's backend job: an outage in one of them fails
+          # `apt-get update` for everyone, and this build uses none of them.
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.* \
+                     /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libssl-dev \
+            build-essential \
+            curl wget file
+
+      # The AppImage must NOT bundle libwayland-*: they're part of the platform
+      # ABI (they must match the host compositor/Mesa), and shipping the build
+      # machine's copies makes eglGetDisplay() fail with EGL_BAD_PARAMETER on
+      # any host with a newer Mesa — a blank window on launch (#111). The libs
+      # then come from the host, which every GTK-capable desktop already has
+      # (libgdk-3/libwebkit2gtk link them directly); the AppImage community
+      # excludelist treats libwayland-client the same way.
+      #
+      # tauri-bundler passes no exclude flags to linuxdeploy, but linuxdeploy
+      # reads exclude globs from $LINUXDEPLOY_EXCLUDED_LIBRARIES — added
+      # upstream in 2025-08, newer than the 2024-07 linuxdeploy tauri-bundler
+      # mirrors. The bundler skips its own download when the tools cache is
+      # already populated (it checks existence only, no checksum), so seed the
+      # cache with a pinned immutable release.
+      #
+      # If a future tauri-bundler changes that cache path or filename, the seed
+      # is silently ignored, the old linuxdeploy runs, and the assert step below
+      # fails the build — loudly, before anything is published. The documented
+      # escape hatch is TAURI_BUNDLER_TOOLS_GITHUB_MIRROR_TEMPLATE, which
+      # redirects the bundler's own tool downloads (it would then also need to
+      # serve AppRun-<arch>). Remove this step entirely once tauri-bundler
+      # mirrors a linuxdeploy >= 2025-08 or exposes an exclusion config.
+      - name: Seed linuxdeploy that honors Wayland lib exclusion (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p ~/.cache/tauri
+          curl -fsSL --retry 3 --retry-all-errors -o ~/.cache/tauri/linuxdeploy-x86_64.AppImage \
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_RELEASE}/linuxdeploy-x86_64.AppImage"
+          echo "${LINUXDEPLOY_SHA256}  $HOME/.cache/tauri/linuxdeploy-x86_64.AppImage" | sha256sum -c -
+          chmod +x ~/.cache/tauri/linuxdeploy-x86_64.AppImage
+
+      # No `version:` — `pnpm/action-setup` reads `packageManager` from
+      # package.json. One source of truth: a second one here is how local
+      # ended up on pnpm 11 while CI ran 9, which silently dropped the CVE
+      # overrides from the lockfile on every local install.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - run: pnpm install --frozen-lockfile
+
+      # Write the resolved version into the bundle version files so the built
+      # app carries it. On main the version job already committed this value
+      # (idempotent here); on dev it's <next>-<run>.
+      - name: Set build version
+        shell: bash
+        run: |
+          V="${{ needs.version.outputs.version }}"
+          node -e '
+            const fs=require("fs");const v=process.argv[1];
+            const sub=(p,re,to)=>{const s=fs.readFileSync(p,"utf8");if(!re.test(s))throw new Error("no version field in "+p);fs.writeFileSync(p,s.replace(re,to))};
+            sub("apps/desktop/src-tauri/tauri.conf.json",/("version":\s*)"[^"]+"/,`$1"${v}"`);
+            sub("Cargo.toml",/^version = "[^"]+"/m,`version = "${v}"`);
+            sub("Cargo.lock",/(name = "(?:srelens-[a-z-]+|srectl)"\r?\nversion = ")[^"]+(")/g,`$1${v}$2`);
+          ' "$V"
+          echo "Built version: $V"
+
+      # Touch ID unlock (#819) works only in a build signed with the App ID
+      # entitlement. Once a release has shipped it, a stable build without it
+      # (unsigned, or signed without the profile) locks out everyone who
+      # turned Touch ID on, so stable refuses both. Dev still builds, warned.
+      - name: Require signing and the provisioning profile for stable macOS releases
+        if: matrix.platform == 'macos-latest' && github.ref_name == 'main' && (env.ENABLE_MAC_SIGNING != 'true' || env.HAS_MAC_PROFILE != 'true')
+        run: |
+          echo "::error::A stable macOS build needs APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY and APPLE_PROVISIONING_PROFILE: without the App ID entitlement it breaks Touch ID unlock for everyone who enabled it."
+          exit 1
+
+      # Export the Apple signing env ONLY when the full secret set exists.
+      # Tauri treats a *defined but empty* APPLE_CERTIFICATE as "please sign"
+      # and then fails importing the empty cert — so these variables must be
+      # absent (not empty) on unsigned builds.
+      - name: Enable macOS signing (when secrets are configured)
+        if: matrix.platform == 'macos-latest' && env.ENABLE_MAC_SIGNING == 'true'
+        env:
+          APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+        run: |
+          {
+            echo "APPLE_CERTIFICATE<<__EOF__";          echo "${{ secrets.APPLE_CERTIFICATE }}";          echo "__EOF__"
+            echo "APPLE_CERTIFICATE_PASSWORD<<__EOF__"; echo "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}"; echo "__EOF__"
+            echo "APPLE_SIGNING_IDENTITY<<__EOF__";     echo "${{ secrets.APPLE_SIGNING_IDENTITY }}";     echo "__EOF__"
+            echo "APPLE_API_ISSUER<<__EOF__";           echo "${{ secrets.APPLE_API_ISSUER }}";           echo "__EOF__"
+            echo "APPLE_API_KEY<<__EOF__";              echo "${{ secrets.APPLE_API_KEY }}";              echo "__EOF__"
+          } >> "$GITHUB_ENV"
+          # Notarization uses an App Store Connect API key (.p8) materialized
+          # to a file; tauri-action reads APPLE_API_KEY_PATH from there.
+          echo "${{ secrets.APPLE_API_KEY_P8 }}" | base64 --decode > "$RUNNER_TEMP/apple_api_key.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/apple_api_key.p8" >> "$GITHUB_ENV"
+          # Touch ID unlock (#819) keeps its key in the data-protection
+          # keychain, which answers only an app holding its App ID entitlement,
+          # and a Developer ID app may claim that only with an embedded
+          # provisioning profile. Signed builds only: an unsigned build that
+          # claims it is killed at launch. Without the profile a dev build
+          # stays signed but unentitled, and Settings hides the Touch ID
+          # switch; a stable one was refused by the step above. The profile
+          # names the APPLE_CERTIFICATE certificate: renewing that certificate
+          # means regenerating the profile with the new one, or macOS refuses
+          # to launch the signed app.
+          if [ -n "$APPLE_PROVISIONING_PROFILE" ]; then
+            printf '%s' "$APPLE_PROVISIONING_PROFILE" | base64 --decode > "$GITHUB_WORKSPACE/apps/desktop/src-tauri/embedded.provisionprofile"
+            echo "MAC_SIGNED_CONFIG=--config $GITHUB_WORKSPACE/apps/desktop/src-tauri/macos-signing.conf.json" >> "$GITHUB_ENV"
+          else
+            echo "::warning::APPLE_PROVISIONING_PROFILE is not set — this macOS build has no App ID entitlement, so Touch ID unlock stays unavailable."
+          fi
+
+      # Stable -> srelens-v<version>. Dev -> a unique semver pre-release
+      # (srelens-vX.Y.Z-<run>) so every dev build gets its own tag.
+      - name: Compute release tag
+        shell: bash
+        run: |
+          echo "REL_TAG=srelens-v${{ needs.version.outputs.version }}" >> "$GITHUB_ENV"
+          echo "REL_NAME=srelens v${{ needs.version.outputs.version }}" >> "$GITHUB_ENV"
+
+      # Sign the non-bundle launcher without the desktop's restricted App ID
+      # entitlements. Tauri copies it unchanged beside srelens before signing
+      # and notarizing the app itself.
+      - name: Prepare the macOS sandbox launcher
+        if: runner.os == 'macOS'
+        env:
+          SRELENS_BUNDLE_TARGET: ${{ matrix.target }}
+        run: sh packaging/macos/prepare-launcher.sh "$SRELENS_BUNDLE_TARGET"
+
+      - name: Build app & publish release
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Updater signing — produces the .sig files latest.json needs so the
+          # in-app updater can verify downloads.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Keep host-ABI Wayland libs out of the AppImage (#111); read by the
+          # seeded linuxdeploy, ignored everywhere else.
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: ${{ env.APPIMAGE_EXCLUDED_LIBS }}
+          # This build's own release notes, inlined by Vite so Settings ›
+          # Updates never asks GitHub's rate-limited API for them (#926).
+          VITE_SRELENS_RELEASE_NOTES: ${{ needs.version.outputs.notes }}
+          # Apple signing env (APPLE_CERTIFICATE etc.) is exported to
+          # GITHUB_ENV by the step above only when signing is enabled —
+          # defining the variables empty here would trigger Tauri's signing
+          # path, which then fails importing an empty certificate.
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ env.REL_TAG }}
+          releaseName: ${{ env.REL_NAME }}
+          # Both channels' notes are computed in the version job.
+          releaseBody: ${{ needs.version.outputs.notes || 'Generating release notes…' }}
+          prerelease: ${{ github.ref_name != 'main' }}
+          # On main, publish as a DRAFT: assets upload here, but a draft never
+          # resolves as `releases/latest` — which is exactly where every stable
+          # install looks for latest.json. Without this, a leg that fails AFTER
+          # uploading (a failed assert, a broken matrix leg) leaves a public
+          # release that `latest` points at but that carries no manifest,
+          # 404ing the update check for the whole install base. The
+          # publish-release job flips the draft once the pipeline is green.
+          #
+          # Dev stays non-draft: pre-releases are already excluded from
+          # `releases/latest`, and the dev-channel manifest published by
+          # updater-manifest must point at assets that are live immediately.
+          releaseDraft: ${{ github.ref_name == 'main' }}
+          # MAC_SIGNED_CONFIG is set only by the macOS signing step above;
+          # SKIP_RPM is explained at the top of this job.
+          args: ${{ matrix.args }} ${{ env.MAC_SIGNED_CONFIG }} ${{ runner.os == 'Linux' && env.SKIP_RPM && '--bundles deb,appimage' || '' }}
+          # Each matrix job uploads its own binaries + signatures, but NOT
+          # latest.json — parallel jobs would race on that single asset. The
+          # updater-manifest job assembles it once, after all builds.
+          includeUpdaterJson: false
+
+      - name: Assert the macOS sandbox launcher is bundled and signed
+        if: runner.os == 'macOS'
+        env:
+          SRELENS_BUNDLE_TARGET: ${{ matrix.target }}
+        run: |
+          LAUNCHER="target/$SRELENS_BUNDLE_TARGET/release/bundle/macos/srelens.app/Contents/MacOS/srelens-sandbox-launch"
+          test -x "$LAUNCHER"
+          if [ "$ENABLE_MAC_SIGNING" = 'true' ]; then
+            codesign --verify --strict --verbose=2 "$LAUNCHER"
+          fi
+          # Valid signatures can still be killed for invalid entitlements.
+          # No arguments must reach the launcher's own error path (exit 125).
+          set +e
+          "$LAUNCHER" > "$RUNNER_TEMP/launcher-check.log" 2>&1
+          STATUS=$?
+          set -e
+          test "$STATUS" -eq 125
+          grep -q 'missing --data DIR' "$RUNNER_TEMP/launcher-check.log"
+
+      # macOS launches an app claiming the App ID entitlement (#819) only if
+      # its embedded profile grants it, names its signing certificate and
+      # hasn't expired; notarization checks none of that. Fail on main before
+      # the draft is published, and on both channels before updater-manifest
+      # points any install at an app that would not open.
+      - name: Assert the macOS app's profile covers its signature
+        if: runner.os == 'macOS' && env.MAC_SIGNED_CONFIG != ''
+        run: sh packaging/macos/check-profile.sh "target/${{ matrix.target }}/release/bundle/macos/srelens.app"
+
+      # Regression tripwire for #111: fail the build if the AppImage bundles
+      # host-ABI Wayland libs. The release is still a draft at this point, so
+      # failing here keeps a bad AppImage from ever becoming publicly
+      # downloadable or reaching the updater.
+      - name: Assert AppImage bundles no Wayland libs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          shopt -s nullglob
+          apps=(target/release/bundle/appimage/*.AppImage)
+          if [ ${#apps[@]} -ne 1 ]; then
+            echo "::error::expected exactly one built AppImage, found ${#apps[@]}: ${apps[*]}"
+            exit 1
+          fi
+          "${apps[0]}" --appimage-extract > /dev/null
+          found=$(find squashfs-root -name "$APPIMAGE_EXCLUDED_LIBS")
+          if [ -n "$found" ]; then
+            echo "::error::AppImage bundles Wayland platform libs — blank window on newer Mesa (#111):"
+            echo "$found"
+            exit 1
+          fi
+          echo "OK: no $APPIMAGE_EXCLUDED_LIBS in the AppImage"
+
+      # Executable apps on Linux need the sandbox launcher beside srelens
+      # (tauri.linux.conf.json). Fail if a bundle lacks it, ships it without its
+      # execute bit, or ships something else: on main before the draft is
+      # published; on dev the pre-release's assets are already up, and this
+      # flags them. A pre-release has no rpm to check (SKIP_RPM).
+      - name: Assert the Linux bundles ship the sandbox launcher
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y rpm
+          sh packaging/linux/check-launcher.sh target/release/bundle ${SKIP_RPM:+--no-rpm}
+
+  # The terminal UI (#443). `apps/tui` shipped in #433 but nothing released it:
+  # wanting the TUI meant cloning the repo and building it. It rides the SAME
+  # release tag as the desktop installers, so there is one Releases page rather
+  # than two, and so sign-artifacts — which signs every asset on the tag —
+  # covers these archives without knowing they exist.
+  #
+  # Split in two on purpose. This job only BUILDS, in parallel with the desktop
+  # matrix rather than behind it, and hands each archive on as a workflow
+  # artifact. tui-publish then attaches them in one go, which is also the only
+  # way to get a single SHA256SUMS spanning every target: six jobs appending to
+  # one asset would race and the file would list whichever legs won.
+  tui:
+    name: tui (${{ matrix.target }})
+    needs: version
+    if: ${{ always() && needs.version.result == 'success' && needs.version.outputs.release == 'true' }}
+    permissions:
+      contents: read
+    env:
+      # Same switch, same secrets, same fail-open rule as the desktop build:
+      # with anything less than the full set the macOS binaries ship unsigned
+      # rather than failing the release on a half-configured signing setup.
+      ENABLE_MAC_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # `smoke` marks the legs whose binary this runner can actually
+          # execute. macOS runners are Apple Silicon, so the Intel build is
+          # cross-compiled and only Rosetta could run it — not something a
+          # release should depend on being installed.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            smoke: true
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-22.04
+            smoke: true
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            smoke: true
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            smoke: true
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            smoke: true
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            smoke: false
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            smoke: true
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Same rule as the desktop build: on main the version job has already
+          # pushed the bump commit, so build that rather than the pre-bump sha.
+          ref: ${{ github.ref_name == 'main' && 'main' || github.sha }}
+
+      # musl is what makes this binary work on Alpine, on distroless images and
+      # on any host whose glibc is older than the runner's. Nothing under
+      # apps/tui links OpenSSL — the whole graph is rustls — so the static link
+      # needs no vendored C library. musl-gcc has to be named explicitly:
+      # without CC_<target> the `cc` crate builds ring's C against the host
+      # glibc toolchain and the link fails at the last step.
+      - name: Install musl tooling
+        if: ${{ endsWith(matrix.target, '-musl') }}
+        run: |
+          # Third-party repos the runner image ships, dropped for the reason
+          # in ci.yml's backend job: an outage in one of them fails
+          # `apt-get update` for everyone, and this build uses none of them.
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.* \
+                     /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: tui-${{ matrix.target }}
+
+      # Every crate inherits [workspace.package].version, so without this the
+      # binary reports the committed placeholder: on dev the pre-release
+      # version is never committed at all, and `srectl --version` would
+      # disagree with the release it was downloaded from. The smoke step below
+      # asserts they match, so a drift here fails the leg rather than shipping.
+      - name: Set build version
+        shell: bash
+        run: |
+          V="${{ needs.version.outputs.version }}"
+          node -e '
+            const fs=require("fs");const v=process.argv[1];
+            const sub=(p,re,to)=>{const s=fs.readFileSync(p,"utf8");if(!re.test(s))throw new Error("no version field in "+p);fs.writeFileSync(p,s.replace(re,to))};
+            sub("Cargo.toml",/^version = "[^"]+"/m,`version = "${v}"`);
+            sub("Cargo.lock",/(name = "(?:srelens-[a-z-]+|srectl)"\r?\nversion = ")[^"]+(")/g,`$1${v}$2`);
+          ' "$V"
+          echo "TUI build version: $V"
+
+      - name: Build
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        # [profile.release] in the root Cargo.toml strips the binary.
+        #
+        # --locked because the version stamp above rewrites Cargo.toml AND the
+        # matching Cargo.lock entries together; if it ever stops doing that,
+        # failing here is better than resolving a different dependency set into
+        # a release binary.
+        run: cargo build --release --locked -p srectl --target ${{ matrix.target }}
+
+      # A stable release REQUIRES signing; only dev may fall open. This
+      # mirrors sign-artifacts, which refuses to cut a stable release without a
+      # GPG key, and for the same reason: fail-open is the right default for a
+      # daily pre-release and the wrong one for the artifact the install docs
+      # make a promise about. A deleted or expired secret would otherwise
+      # publish an unsigned binary under documentation saying it is signed, and
+      # the first person to find out would be a user hitting Gatekeeper.
+      - name: Require Apple signing for stable releases
+        if: runner.os == 'macOS' && github.ref_name == 'main' && env.ENABLE_MAC_SIGNING != 'true'
+        run: |
+          echo "::error::Apple signing secrets are not configured, so this stable release cannot be signed."
+          echo "Set APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY, then re-run." >&2
+          exit 1
+
+      # Sign and notarize with the same Developer ID certificate and the same
+      # App Store Connect key the desktop app uses. tauri-action does this for
+      # the .app; a bare binary has to be driven by hand.
+      #
+      # Both flags matter and neither is optional: notarization REJECTS a
+      # binary without the hardened runtime (--options runtime), and without a
+      # secure timestamp the signature stops validating when the certificate
+      # eventually expires.
+      #
+      # The ticket cannot be stapled. `stapler` attaches to .app, .dmg and
+      # .pkg only, and this ships as a tarball — so Gatekeeper resolves the
+      # notarization ONLINE on first run. That still matters: a quarantined
+      # binary that is merely signed is refused outright, while a notarized one
+      # is admitted. Nothing is stapled, so nothing here pretends otherwise.
+      - name: Sign and notarize (macOS)
+        if: runner.os == 'macOS' && env.ENABLE_MAC_SIGNING == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/srectl"
+
+          # A dedicated keychain, deleted at the end of the step: importing into
+          # the login keychain would leave the certificate on a runner image
+          # that is reused within the job.
+          KEYCHAIN="$RUNNER_TEMP/tui-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Without this, codesign blocks on an interactive "allow access?"
+          # prompt that no one is there to answer, and the job hangs until it
+          # times out rather than failing.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # `list-keychains`, plural: the singular spelling is widely copied around
+          # but is not a subcommand security(1) defines.
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
+          codesign --force --options runtime --timestamp \
+            --sign "$APPLE_SIGNING_IDENTITY" "$BIN"
+          # --strict so a malformed signature fails here rather than on a user's
+          # Mac; the notarization submission below would reject it anyway, but
+          # this says so in one line instead of after a round trip to Apple.
+          codesign --verify --strict --verbose=2 "$BIN"
+
+          # notarytool takes an archive, never a loose executable. This zip is
+          # a submission vehicle only — the release still ships the tarball
+          # built below, whose binary is this same signed file.
+          ditto -c -k --keepParent "$BIN" "$RUNNER_TEMP/notarize.zip"
+          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api.p8"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$RUNNER_TEMP/api.p8" \
+            --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" \
+            --wait --timeout 30m
+          rm -f "$RUNNER_TEMP/api.p8" "$RUNNER_TEMP/notarize.zip"
+          security delete-keychain "$KEYCHAIN"
+          echo "Signed and notarized $BIN"
+
+      # Say plainly when a macOS build is going out unsigned, so an expired or
+      # removed secret shows up in the log instead of being discovered by a
+      # user hitting a Gatekeeper wall.
+      # Only reachable on dev now that stable hard-fails above.
+      - name: Note unsigned macOS build
+        if: runner.os == 'macOS' && env.ENABLE_MAC_SIGNING != 'true'
+        run: echo "::warning::Apple signing secrets are not configured — this macOS pre-release binary ships unsigned and unnotarized."
+
+      # A binary that cannot start is worse than no binary, and a
+      # cross-compiled leg can produce one that links but does not run. Assert
+      # it executes AND that it agrees with the version being released.
+      - name: Smoke test the binary
+        if: matrix.smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/srectl"
+          [ "${{ runner.os }}" = "Windows" ] && BIN="$BIN.exe"
+          OUT="$("$BIN" --version)"
+          echo "$OUT"
+          case "$OUT" in
+            *"${{ needs.version.outputs.version }}"*) ;;
+            *) echo "::error::--version says '$OUT', expected ${{ needs.version.outputs.version }}" >&2; exit 1 ;;
+          esac
+          "$BIN" --help > /dev/null
+          # On macOS the binary has just been signed; check the signature is
+          # intact on the very file about to be archived. `codesign --verify`
+          # on an unsigned binary fails, so this only runs when signing was on.
+          if [ "${{ runner.os }}" = "macOS" ] && [ "$ENABLE_MAC_SIGNING" = "true" ]; then
+            codesign --verify --strict "$BIN"
+            echo "signature verified on the packaged binary"
+          fi
+
+      # A statically linked binary is the whole point of the musl leg, so prove
+      # it rather than assuming: a dynamic one would fail on the Alpine hosts
+      # this target exists for.
+      - name: Assert the musl build is static
+        if: ${{ endsWith(matrix.target, '-musl') }}
+        run: |
+          BIN="target/${{ matrix.target }}/release/srectl"
+          if file "$BIN" | grep -q "dynamically linked"; then
+            echo "::error::the musl build is dynamically linked, which defeats the target"
+            file "$BIN"
+            exit 1
+          fi
+          file "$BIN"
+
+      # Files sit at the archive root, so `tar xzf` drops `srectl` straight
+      # into the working directory and the user can move it onto PATH without
+      # navigating a wrapper folder.
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Primary srectl archive
+          NAME="srectl-${{ needs.version.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$NAME"
+          cp "target/${{ matrix.target }}/release/srectl" "dist/$NAME/"
+          cp LICENSE "dist/$NAME/"
+          tar -czf "dist/$NAME.tar.gz" -C "dist/$NAME" .
+          rm -rf "dist/$NAME"
+
+          # Legacy compatibility archive for <=0.15.0 updaters.
+          # Contains both srelens-tui and srectl so legacy extractors find "srelens-tui"
+          # and rebrand seamlessly on first execution.
+          LEGACY_NAME="srelens-tui-${{ needs.version.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$LEGACY_NAME"
+          cp "target/${{ matrix.target }}/release/srectl" "dist/$LEGACY_NAME/srelens-tui"
+          cp "target/${{ matrix.target }}/release/srectl" "dist/$LEGACY_NAME/srectl"
+          cp LICENSE "dist/$LEGACY_NAME/"
+          tar -czf "dist/$LEGACY_NAME.tar.gz" -C "dist/$LEGACY_NAME" .
+          rm -rf "dist/$LEGACY_NAME"
+          ls -l dist
+
+      # Windows ships a .zip, never a bare .exe: scripts/perf/size-baseline.mjs
+      # classifies any .exe as a desktop installer, so a loose binary would be
+      # folded into the installer size-regression budget and compared against
+      # the Tauri setup executable.
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "srectl-${{ needs.version.outputs.version }}-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/srectl.exe" "dist/$name/"
+          Copy-Item LICENSE "dist/$name/"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse -Force "dist/$name"
+
+          # Legacy compatibility archive for Windows
+          $legacy_name = "srelens-tui-${{ needs.version.outputs.version }}-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$legacy_name" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/srectl.exe" "dist/$legacy_name/srelens-tui.exe"
+          Copy-Item "target/${{ matrix.target }}/release/srectl.exe" "dist/$legacy_name/srectl.exe"
+          Copy-Item LICENSE "dist/$legacy_name/"
+          Compress-Archive -Path "dist/$legacy_name/*" -DestinationPath "dist/$legacy_name.zip"
+          Remove-Item -Recurse -Force "dist/$legacy_name"
+          Get-ChildItem dist
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tui-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Attach every TUI archive to the release at once, with one checksum file
+  # covering all of them. Needs `build` because that job is what CREATES the
+  # release (tauri-action) — uploading to a tag that does not exist yet fails,
+  # and on main the release is still a draft here, which `gh release upload`
+  # handles.
+  tui-publish:
+    needs: [version, build, tui]
+    if: ${{ always() && needs.build.result == 'success' && needs.tui.result == 'success' && needs.version.outputs.release == 'true' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tui-*
+          merge-multiple: true
+          path: dist
+      - name: Checksum and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="srelens-v${{ needs.version.outputs.version }}"
+          SUMS="srectl-${{ needs.version.outputs.version }}-SHA256SUMS.txt"
+          LEGACY_SUMS="srelens-tui-${{ needs.version.outputs.version }}-SHA256SUMS.txt"
+          cd dist
+          # Every leg is required, so count the archives rather than trusting
+          # that six jobs each uploaded one: a silently missing target is the
+          # failure this is here to catch.
+          count=$(ls -1 srectl-*.tar.gz srectl-*.zip 2>/dev/null | wc -l)
+          if [ "$count" -ne 7 ]; then
+            echo "::error::expected 7 srectl archives, found $count"
+            ls -l
+            exit 1
+          fi
+          count_legacy=$(ls -1 srelens-tui-*.tar.gz srelens-tui-*.zip 2>/dev/null | wc -l)
+          if [ "$count_legacy" -ne 7 ]; then
+            echo "::error::expected 7 legacy srelens-tui archives, found $count_legacy"
+            ls -l
+            exit 1
+          fi
+          # Named for the release so it cannot collide with a checksum file for
+          # the desktop installers if one is ever added to the same tag.
+          sha256sum srectl-*.tar.gz srectl-*.zip > "$SUMS"
+          sha256sum srelens-tui-*.tar.gz srelens-tui-*.zip > "$LEGACY_SUMS"
+          cat "$SUMS"
+          cat "$LEGACY_SUMS"
+          gh release upload "$TAG" --repo "${{ github.repository }}" \
+            srectl-*.tar.gz srectl-*.zip "$SUMS" \
+            srelens-tui-*.tar.gz srelens-tui-*.zip "$LEGACY_SUMS" --clobber
+
+  # Dev only: set the pre-release body to the notes the version job composed,
+  # the same text the build carries, and keep the Releases page tidy. Stable
+  # (main) notes are set by publish-release.
+  release-notes:
+    needs: [version, build]
+    if: github.ref_name != 'main'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      # The repository the gh calls below act on.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: srelens-v${{ needs.version.outputs.version }}
+          NOTES: ${{ needs.version.outputs.notes }}
+        shell: bash
+        run: |
+          printf '%s\n' "$NOTES" > notes.md
+          gh release edit "$TAG" --notes-file notes.md
+
+      # Keep only the 10 newest dev pre-releases (tags like srelens-vX.Y.Z-<run>)
+      # and delete the rest + their tags.
+      - name: Prune old dev pre-releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt,isPrerelease \
+            --jq '[.[] | select(.isPrerelease and (.tagName | test("-[0-9]+$")))]
+                  | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' \
+          | while read -r t; do
+              [ -n "$t" ] && gh release delete "$t" --cleanup-tag --yes
+            done
+
+  # Assemble latest.json ONCE from the per-platform .sig files the matrix
+  # uploaded, then publish it per channel:
+  #   stable (main) -> the release itself, served at releases/latest/download/latest.json
+  #   dev           -> the permanent `dev-channel` pre-release, giving dev builds
+  #                    a stable manifest URL for this build's assets.
+  updater-manifest:
+    needs: [version, build, release-notes]
+    if: ${{ always() && needs.build.result == 'success' && (github.ref_name == 'main' || needs.release-notes.result == 'success') && (github.ref_name != 'main' || needs.version.outputs.release == 'true') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_name == 'main' && 'main' || github.sha }}
+      - name: Compose and publish updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          NOTES: ${{ needs.version.outputs.notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REL_TAG="srelens-v${VERSION}"
+          mkdir -p sigs
+          gh release download "$REL_TAG" --repo "$REPO" --pattern '*.sig' --dir sigs --clobber || true
+          if ! ls sigs/*.sig >/dev/null 2>&1; then
+            echo "No .sig files on $REL_TAG — updater signing key not configured yet; skipping manifest."
+            exit 0
+          fi
+          # Dev notes are published by release-notes, not the version job.
+          # Read them only after that job completes so the manifest cannot race it.
+          if [ "${{ github.ref_name }}" != "main" ]; then
+            NOTES="$(gh release view "$REL_TAG" --repo "$REPO" --json body --jq '.body')"
+            export NOTES
+          fi
+          node .github/scripts/compose-latest.cjs
+          if [ "${{ github.ref_name }}" = "main" ]; then
+            gh release upload "$REL_TAG" latest.json --repo "$REPO" --clobber
+          else
+            gh release view dev-channel --repo "$REPO" >/dev/null 2>&1 || \
+              gh release create dev-channel --repo "$REPO" --prerelease \
+                --title "Dev channel" \
+                --notes "Rolling dev-channel updater manifest. Do not delete." \
+                --target "$GITHUB_SHA"
+            gh release upload dev-channel latest.json --repo "$REPO" --clobber
+          fi
+
+  # Download-size baseline (issue #31). Runs after the artifacts are published
+  # so it measures exactly what users download, and writes how each installer
+  # compares with the previous stable release into the run summary. It used to
+  # hold back any release whose installers grew more than 15%; v0.16.0 built
+  # and signed everything and then stayed a draft on that alone, so the sizes
+  # are now reported and never gate publishing.
+  size-baseline:
+    needs: [version, build]
+    if: ${{ always() && needs.build.result == 'success' && github.ref_name == 'main' && needs.version.outputs.release == 'true' }}
+    runs-on: ubuntu-22.04
+    # `contents: write` despite writing nothing: the release it compares is
+    # still a DRAFT at this point, and GitHub shows draft releases only to
+    # callers with push access. With `contents: read` the API reports the tag
+    # as not found and the job fails, which is what happened to v0.7.0.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Compare installer sizes against the previous release
+        env:
+          # Authenticates the Releases API reads (the anonymous rate limit is
+          # low enough for a runner pool to hit it).
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Reported, not enforced. --tag pins both reports to the release just
+          # built: on main it is still a DRAFT until publish-release flips it,
+          # and drafts are excluded from the stable list, so without it they
+          # would describe the previous published release.
+          tag="srelens-v${{ needs.version.outputs.version }}"
+          # The growth against the previous stable release. Only stdout: the
+          # old budget's verdict (stderr, and the exit status) no longer
+          # decides anything. A report that cannot be made says so.
+          growth="$(node scripts/perf/size-baseline.mjs --check-regression --tag "$tag" 2>/dev/null || true)"
+          {
+            echo '### Installer sizes'
+            echo
+            echo '```'
+            printf '%s\n' "${growth:-The comparison with the previous stable release could not be produced.}"
+            echo '```'
+            echo
+            node scripts/perf/size-baseline.mjs --tag "$tag" || echo "The comparison with the reference client could not be produced."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Attach detached GPG signatures (.asc) to every release asset so users can
+  # verify authenticity (`gpg --verify file.asc file`). Activates automatically
+  # once the GPG_PRIVATE_KEY secret is set; otherwise it's a no-op.
+  # Signs the assets attached to THIS release's tag. On a stable release that
+  # includes latest.json, which updater-manifest uploads to the same tag —
+  # hence the dependency below, since both used to run off [version, build] in
+  # parallel and whether the manifest got signed came down to which finished
+  # first. On a dev pre-release the manifest instead goes to the rolling
+  # `dev-channel` release, so it is NOT signed here. That is acceptable because
+  # the manifest is not a trust anchor: it lists each installer's URL and .sig,
+  # and the updater verifies the installer it downloads against the public key
+  # pinned in tauri.conf.json — so tampering with the manifest cannot get a
+  # modified build accepted. (The manifest itself carries no signature of its
+  # own, on either channel.)
+  #
+  # Signing is a publication GATE on stable only: publish-release requires this
+  # job, so a stable release that fails to sign stays an invisible draft. Dev
+  # pre-releases are public the moment they build (releaseDraft is false for
+  # dev), so a failure here turns the run red but the assets are already
+  # downloadable. That is deliberate — the dev-channel manifest points at those
+  # asset URLs, so drafting the release would 404 the updater until a publish
+  # step ran, and gating a daily automated pre-release on GPG infrastructure
+  # trades availability for a guarantee dev users have not asked for. The docs
+  # scope the promise to stable accordingly.
+  sign-artifacts:
+    # tui-publish included so the TUI archives are already attached to the tag
+    # when this runs. Without it the two race, and whether the TUI downloads
+    # carry a .asc comes down to which job finished first.
+    #
+    # `srectl update` depends on one of these signatures: it installs a
+    # release only once srectl-<version>-SHA256SUMS.txt.asc verifies
+    # against the keys in KEYS (#448). Skipping .txt files here would leave
+    # every TUI unable to update. A stable release without it is refused, and
+    # the dev channel passes over a pre-release without it.
+    needs: [version, build, updater-manifest, tui-publish]
+    if: ${{ always() && needs.build.result == 'success' && needs.updater-manifest.result == 'success' && needs.tui-publish.result == 'success' && (github.ref_name != 'main' || needs.version.outputs.release == 'true') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      ENABLE_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+    steps:
+      # ENABLE_GPG makes signing opt-in, which is right for dev but fail-OPEN
+      # for stable: a deleted or renamed secret would skip both steps, report
+      # success, and let publish-release ship an unsigned release while the
+      # docs promise otherwise. Stable requires the key.
+      - name: Require a signing key for stable releases
+        if: github.ref_name == 'main' && env.ENABLE_GPG != 'true'
+        run: |
+          echo "GPG_PRIVATE_KEY is not set, so this stable release cannot be signed." >&2
+          echo "Set the secret (docs/DEVELOPMENT.md -> Release signing key) and re-run." >&2
+          exit 1
+      # The fingerprint printed in docs/INSTALL.md is what a user is told to
+      # compare against, so it — not KEYS — is the authoritative statement of
+      # which key is current. KEYS is a cumulative archive holding retired keys
+      # too, so "the key in KEYS" is not a well-defined thing to check against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.ENABLE_GPG == 'true'
+        with:
+          ref: ${{ github.ref_name == 'main' && 'main' || github.sha }}
+      - name: Import GPG key
+        if: env.ENABLE_GPG == 'true'
+        env:
+          # Through the environment rather than interpolated into the script:
+          # a secret spliced into the command text is one quoting accident away
+          # from being mangled, and it keeps the value out of the shell trace.
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --import
+      # A rotation done in the wrong order — new key published in KEYS, old one
+      # still in GPG_PRIVATE_KEY, or the reverse — otherwise signs happily and
+      # ships .asc files that no user can verify against the documented
+      # fingerprint. The failure is silent at signing time and only surfaces
+      # when someone tries to verify a download, so it is caught here instead.
+      - name: Check the signing key matches what users are told to expect
+        if: env.ENABLE_GPG == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -f KEYS ] || { echo "KEYS is missing — publish the public key first." >&2; exit 1; }
+
+          SIGNING_FPR=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
+          # The install guide lists a fingerprint per key generation so older
+          # releases stay verifiable after a rotation; the row marked **current**
+          # is the one this release must be signed with.
+          # Exactly one row may be marked current. A rotation that adds the new
+          # row but forgets to unmark the old one would otherwise let head -1
+          # pick the retired fingerprint, match a stale secret, and publish
+          # under a key the release range does not point users at.
+          CURRENT_ROWS=$(grep -icE '^\|.*\*\*current\*\*.*\|' docs/INSTALL.md || true)
+          if [ "$CURRENT_ROWS" -ne 1 ]; then
+            echo "docs/INSTALL.md marks $CURRENT_ROWS signing-key rows as **current**;" >&2
+            echo "exactly one must be marked. Fix the fingerprint table." >&2
+            exit 1
+          fi
+          DOC_FPR=$(grep -iE '^\|.*\*\*current\*\*.*\|' docs/INSTALL.md \
+            | grep -oE '[0-9A-F]{8}( +[0-9A-F]{8}){4}' | tr -d ' ')
+
+          if [ -z "$SIGNING_FPR" ] || [ -z "$DOC_FPR" ]; then
+            echo "Could not read a fingerprint (signing='$SIGNING_FPR' docs='$DOC_FPR')." >&2
+            exit 1
+          fi
+
+          # Catches a rotation that updated the secret but not the docs, or the
+          # reverse: users following the guide would reject a good release, or
+          # accept one signed by a key the guide never named.
+          if [ "$SIGNING_FPR" != "$DOC_FPR" ]; then
+            echo "Signing key does not match the fingerprint published to users:" >&2
+            echo "  GPG_PRIVATE_KEY:            $SIGNING_FPR" >&2
+            echo "  docs/INSTALL.md (current):  $DOC_FPR" >&2
+            exit 1
+          fi
+
+          # …and that the key is actually IN the archive users import from —
+          # anywhere in it, since KEYS also carries retired keys — and that
+          # KEYS does not itself say the key is revoked or expired. Presence
+          # alone is not enough: a revocation added to KEYS while the secret
+          # still holds the un-revoked key would sign and publish happily,
+          # while every user importing KEYS gets the revocation warning the
+          # install guide tells them to treat as a failure.
+          # show-only inspects KEYS without importing it into the keyring.
+          VALIDITY=$(gpg --with-colons --import-options show-only --import KEYS \
+            | awk -F: -v want="$SIGNING_FPR" '/^pub:/{v=$2} /^fpr:/{if ($10==want) {print v; exit}}')
+          if [ -z "$VALIDITY" ]; then
+            echo "Signing key $SIGNING_FPR is not published in KEYS," >&2
+            echo "so users could not import the key needed to verify it." >&2
+            exit 1
+          fi
+          case "$VALIDITY" in
+            r) echo "KEYS marks $SIGNING_FPR as REVOKED — rotate before releasing." >&2; exit 1 ;;
+            e) echo "KEYS marks $SIGNING_FPR as EXPIRED — rotate before releasing." >&2; exit 1 ;;
+          esac
+          echo "Signing key $SIGNING_FPR matches the docs, is published in KEYS, and is usable."
+      - name: Sign release assets
+        if: env.ENABLE_GPG == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="srelens-v${{ needs.version.outputs.version }}"
+          KEYID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ {print $5; exit}')
+          if [ -z "$KEYID" ]; then
+            echo "GPG_PRIVATE_KEY is set but no secret key was imported." >&2
+            exit 1
+          fi
+          echo "Signing with key $KEYID"
+          mkdir -p _assets && cd _assets
+          gh release download "$TAG" --repo "${{ github.repository }}" --clobber
+          shopt -s nullglob
+          signed=0
+          for f in *; do
+            # Skip our own output, and the minisign updater signatures — those
+            # are verified by the updater's own key, and a .sig.asc is noise on
+            # the release page.
+            case "$f" in *.asc | *.sig) continue ;; esac
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
+                --local-user "$KEYID" --armor --detach-sign --output "$f.asc" "$f"
+            signed=$((signed + 1))
+          done
+          # A configured key that signs nothing means the download or the skip
+          # rules are wrong; failing here keeps the release a draft rather than
+          # publishing one that silently claims to be signed.
+          if [ "$signed" -eq 0 ]; then
+            echo "No assets were signed — nothing matched on $TAG." >&2
+            exit 1
+          fi
+          echo "Signed $signed asset(s)."
+          gh release upload "$TAG" --repo "${{ github.repository }}" *.asc --clobber
+
+  # Stable only (dev never drafts — see releaseDraft above). Flip the draft once
+  # the whole pipeline is green: every matrix leg built and passed its asserts,
+  # latest.json is attached, and GPG signing (when enabled) is done. A failed
+  # run leaves an invisible draft to delete instead of a public, `latest`-
+  # resolving release with no manifest behind it.
+  publish-release:
+    # A failed build, a missing updater manifest, failed signing, or a
+    # tui-publish that is missing a platform's archive (or whose checksum file
+    # does not cover all six) leaves the release as an invisible draft to
+    # inspect. size-baseline only reports installer sizes and cannot fail on
+    # them, so it holds a release back only if the job itself breaks.
+    needs: [version, build, updater-manifest, sign-artifacts, size-baseline, tui-publish]
+    if: ${{ always() && github.ref_name == 'main' && needs.build.result == 'success' && needs.updater-manifest.result == 'success' && needs.sign-artifacts.result == 'success' && needs.size-baseline.result == 'success' && needs.tui-publish.result == 'success' && needs.version.outputs.release == 'true' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: ${{ needs.version.outputs.notes }}
+        run: |
+          set -euo pipefail
+          # This run's notes, set as the draft is published: a retry of a
+          # failed release finds that run's draft, and tauri-action leaves an
+          # existing draft's body as it was.
+          printf '%s\n' "$NOTES" > notes.md
+          gh release edit "srelens-v${{ needs.version.outputs.version }}" \
+            --repo "${{ github.repository }}" --notes-file notes.md --draft=false
+
+  # Arch / CachyOS / Manjaro install path. Deliberately STABLE-ONLY: AUR users
+  # expect released versions, and an Arch `pkgver` cannot carry the `-<run>`
+  # suffix that dev pre-release tags use.
+  #
+  # A -bin package linking the SYSTEM webkit2gtk/gtk3/wayland/mesa also can't hit
+  # the bundled-library class of bug that #111 was: releases up to 0.2.1 vendored
+  # libwayland-* in the AppImage and opened a blank window on newer Mesa. The
+  # build job now excludes those libs and asserts it, so the AppImage is no
+  # longer affected either. See packaging/aur/README.md.
+  #
+  # The steps live in their own reusable workflow so the same publish can be run
+  # BY HAND for an already-released version. Welded to this pipeline, a failed
+  # AUR push could only be retried by cutting another release — which is how AUR
+  # sat at 0.2.0 while four stable releases came and went.
+  # Homebrew formula for the TUI (#451). Stable only, for the same reason AUR
+  # is: a tap carries one version per formula, and a dev pre-release version
+  # is not what someone typing `brew install` is asking for.
+  #
+  # Needs tui-publish as well as publish-release — the formula is rendered
+  # from the release's own SHA256SUMS, so it cannot be built before the
+  # archives are attached.
+  homebrew:
+    needs: [version, tui-publish, publish-release]
+    # `!cancelled()` first, and it is load-bearing. Without a status function
+    # GitHub applies an implicit `success()`, which is false whenever ANY job in
+    # the transitive `needs` chain was skipped -- and release-notes, upstream of
+    # updater-manifest and publish-release, is skipped on main by design. v0.11.0
+    # published and neither the tap nor AUR heard about it. The conditions that
+    # follow are the ones that actually decide.
+    if: ${{ !cancelled() && github.ref_name == 'main' && needs.publish-release.result == 'success' && needs.version.outputs.release == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/homebrew-publish.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
+  aur:
+    # Also needs publish-release: updpkgsums fetches the release assets over
+    # plain HTTPS, which only works once the release is out of draft.
+    needs: [version, build, publish-release]
+    # `!cancelled()` first, and it is load-bearing. Without a status function
+    # GitHub applies an implicit `success()`, which is false whenever ANY job in
+    # the transitive `needs` chain was skipped -- and release-notes, upstream of
+    # updater-manifest and publish-release, is skipped on main by design. v0.11.0
+    # published and neither the tap nor AUR heard about it. The conditions that
+    # follow are the ones that actually decide.
+    if: ${{ !cancelled() && github.ref_name == 'main' && needs.publish-release.result == 'success' && needs.version.outputs.release == 'true' }}
+    # The called workflow declares `contents: read` for itself; the AUR push
+    # authenticates with its own SSH deploy key, not GITHUB_TOKEN. Repeated
+    # here because a reusable workflow cannot be granted more than its caller
+    # holds, so this is the ceiling, not a duplicate.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aur-publish.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit

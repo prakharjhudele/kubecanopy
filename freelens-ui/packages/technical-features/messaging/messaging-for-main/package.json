@@ -1,0 +1,43 @@
+{
+  "name": "@freelensapp/messaging-for-main",
+  "version": "2.2.0-0",
+  "private": true,
+  "description": "Implementations for 'messaging' in Electron main",
+  "homepage": "https://freelens.app",
+  "bugs": {
+    "url": "https://github.com/freelensapp/freelens/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/freelensapp/freelens.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "author": {
+    "name": "Freelens Authors",
+    "email": "freelens@freelens.app"
+  },
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "scripts": {
+    "clean:dist": "pnpm dlx rimraf@6.1.5 dist",
+    "test:unit": "vitest run -c ../../../../vitest.config.mts --project @freelensapp/messaging-for-main"
+  },
+  "dependencies": {
+    "@freelensapp/feature-core": "workspace:^",
+    "@freelensapp/messaging": "workspace:^",
+    "@ogre-tools/injectable": "catalog:"
+  },
+  "devDependencies": {
+    "@async-fn/vitest": "catalog:",
+    "@freelensapp/test-utils": "workspace:^",
+    "@freelensapp/typescript": "workspace:^",
+    "electron": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

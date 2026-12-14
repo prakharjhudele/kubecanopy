@@ -1,0 +1,36 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Node / frontend
+node_modules
+apps/desktop/dist
+apps/desktop/coverage
+
+# SDD scratch
+.superpowers/
+docs/superpowers/
+
+# scripts/screenshot.mjs writes here. The PNGs are of whatever real cluster the
+# person running it is pointed at, so they must never land in a commit.
+.screenshots/
+
+# OS
+.DS_Store
+
+# Never commit release signing material (see docs/DEVELOPMENT.md).
+srelens-signing-key.asc
+srelens-revoke.asc
+*.private.asc
+*-secret.asc
+*.provisionprofile
+
+# Coverage reports (root workspace run and per-package runs)
+coverage/
+**/coverage/
+
+# Local webdriver smoke host (macOS cannot run tauri-driver; see .smoke/Dockerfile)
+.smoke/
+
+# Prepared by the macOS release bundle hook.
+/apps/desktop/src-tauri/sidecars/

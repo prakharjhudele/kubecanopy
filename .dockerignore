@@ -1,0 +1,18 @@
+target
+# Every node_modules, at any depth. A bare `node_modules` matches the root one
+# only, so a developer's `packages/ui-next/node_modules` was copied in on top
+# of the install the image had just done -- and its workspace links are
+# absolute host paths, which dangle inside the container. The build then could
+# not resolve `@srelens/ui-kit/gallery`, on a machine that had run pnpm
+# install and never in CI.
+**/node_modules
+apps/desktop/dist
+apps/desktop/src-tauri/target
+.git
+.superpowers
+docs
+packaging
+**/*.md
+# The MCP diagnostic prompts are embedded into the binary via include_str! —
+# they must stay in the build context despite the markdown exclusion above.
+!crates/mcp/src/prompts/*.md
