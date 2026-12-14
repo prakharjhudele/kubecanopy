@@ -46,7 +46,9 @@ export function parseKubeProxyUrl(url: URL): KubeProxyTarget | undefined {
 }
 
 function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
+  // 204/205/304 responses must not carry a body.
+  const nullBody = status === 204 || status === 205 || status === 304;
+  return new Response(nullBody ? null : JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
   });

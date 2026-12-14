@@ -32,6 +32,11 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2.6.3", features = [] }
 
 [dependencies]
+# Raw HTTP requests for the Freelens renderer bridge (same crate kube uses).
+http = "1"
+# Generic object watch and pod log follow streams for the Freelens renderer bridge.
+futures = "0.3"
+kube = { version = "4", default-features = false, features = ["client", "runtime", "rustls-tls", "ring"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"

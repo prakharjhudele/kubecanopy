@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use futures::stream::BoxStream;
-use futures::StreamExt;
+use futures::{AsyncBufReadExt, StreamExt};
 use http::Request;
 use kube::api::{Api, ApiResource, DynamicObject, LogParams};
 use kube::runtime::watcher::{self, Config as WatcherConfig, Event};
@@ -365,20 +365,7 @@ pub async fn freelens_pod_logs(
     };
 
     match api.logs(&pod, &params).await {
-        Ok(logs) => {
-            let mut logs = Box::pin(logs);
-            let mut bytes = Vec::new();
-            match tokio::io::AsyncReadExt::read_to_end(&mut logs, &mut bytes).await {
-                Ok(_) => Ok(PodLogsResponse {
-                    status: 200,
-                    text: String::from_utf8_lossy(&bytes).into_owned(),
-                }),
-                Err(error) => Ok(PodLogsResponse {
-                    status: 502,
-                    text: error.to_string(),
-                }),
-            }
-        }
+        Ok(text) => Ok(PodLogsResponse { status: 200, text }),
         Err(kube::Error::Api(response)) => Ok(PodLogsResponse {
             status: response.code,
             text: response.message,
@@ -401,6 +388,7 @@ pub async fn freelens_kube_logs(
     timestamps: Option<bool>,
     tail_lines: Option<i64>,
     since_seconds: Option<i64>,
+    since_time: Option<String>,
     on_event: Channel<Value>,
     cache: State<'_, Arc<ClientCache>>,
     tasks: State<'_, WatchTasks>,
@@ -413,24 +401,31 @@ pub async fn freelens_kube_logs(
         timestamps: timestamps.unwrap_or(false),
         tail_lines,
         since_seconds,
+        since_time: since_time.and_then(|value| value.parse().ok()),
         follow: true,
         ..LogParams::default()
     };
 
-    let stream = api.logs(&pod, &params).await.map_err(|e| e.to_string())?;
+    let stream = api
+        .log_stream(&pod, &params)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let handle = tauri::async_runtime::spawn(async move {
-        let mut stream = Box::pin(stream);
-        let mut buffer = [0u8; 8192];
+        // kube's log stream is a futures AsyncBufRead; read what the API
+        // server has flushed so far and pass it on as soon as it arrives.
+        let mut stream: std::pin::Pin<Box<dyn futures::AsyncBufRead + Send>> = Box::pin(stream);
 
         loop {
-            match tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await {
-                Ok(0) => {
+            match stream.fill_buf().await {
+                Ok([]) => {
                     let _ = on_event.send(json!({ "kind": "end" }));
                     break;
                 }
-                Ok(read) => {
-                    let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                Ok(chunk) => {
+                    let text = String::from_utf8_lossy(chunk).into_owned();
+                    let used = chunk.len();
+                    stream.consume_unpin(used);
                     if on_event.send(json!({ "kind": "chunk", "text": text })).is_err() {
                         break;
                     }
