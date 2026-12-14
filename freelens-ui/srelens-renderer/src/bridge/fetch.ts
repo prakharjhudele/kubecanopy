@@ -1,0 +1,307 @@
+// The fetch implementation Freelens' DI uses instead of the browser's
+// (overriding fetchImplementationInjectionToken). KubeJsonApi/JsonApi issue
+// every cluster request against https://<clusterId>.renderer.freelens.app/api-kube/...
+// which, in Freelens, freelens-proxy served in Electron's main process. Here
+// the URL is parsed and answered by the srelens Rust backend:
+//
+//   GET list/object  -> freelens_kube_get   (kube-rs Client::request, read-only)
+//   GET ?watch=...   -> freelens_kube_watch (kube-rs watcher, streamed as NDJSON)
+//   GET .../log      -> freelens_pod_logs (text) / freelens_kube_logs (follow stream)
+//
+// Everything else passes through to the browser's fetch (external HTTPS).
+
+import { invokeCapability } from "./backend";
+import { backendContext, contextForClusterId, type ContextDto } from "./contexts";
+import { invokeCommand, openStream } from "./transport";
+
+interface BridgeFetchInit {
+  method?: string;
+  headers?: unknown;
+  body?: unknown;
+  signal?: AbortSignal | null;
+}
+
+const PROXY_SUFFIX = ".renderer.freelens.app";
+
+// Set globalThis.__SRELENS_BRIDGE_DEBUG__ = true (harness/tests) to log every bridged request.
+function debugLog(...args: unknown[]): void {
+  if ((globalThis as { __SRELENS_BRIDGE_DEBUG__?: boolean }).__SRELENS_BRIDGE_DEBUG__) {
+    console.info("[bridge-fetch]", ...args);
+  }
+}
+
+export interface KubeProxyTarget {
+  clusterId: string;
+  /** Path below /api-kube, with its query string: /api/v1/namespaces/default/pods?... */
+  apiPath: string;
+}
+
+export function parseKubeProxyUrl(url: URL): KubeProxyTarget | undefined {
+  const host = url.hostname.toLowerCase();
+  if (!host.endsWith(PROXY_SUFFIX)) return undefined;
+  if (!url.pathname.startsWith("/api-kube/")) return undefined;
+  const clusterId = host.slice(0, -PROXY_SUFFIX.length).replace(/\.renderer$/, "");
+  if (!clusterId || clusterId.includes(".")) return undefined;
+  return { clusterId, apiPath: url.pathname.slice("/api-kube".length) + url.search };
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function statusFailure(status: number, message: string, reason = "BridgeError"): Response {
+  return jsonResponse(status, {
+    kind: "Status",
+    apiVersion: "v1",
+    metadata: {},
+    status: "Failure",
+    message,
+    reason,
+    code: status,
+  });
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return JSON.stringify(error);
+}
+
+interface PodLogsTarget {
+  namespace: string;
+  pod: string;
+}
+
+export function parsePodLogPath(pathname: string): PodLogsTarget | undefined {
+  const match = /^\/api\/v1\/namespaces\/([^/]+)\/pods\/([^/]+)\/log$/.exec(pathname);
+  if (!match) return undefined;
+  return { namespace: decodeURIComponent(match[1]), pod: decodeURIComponent(match[2]) };
+}
+
+interface PodLogsAnswer {
+  status: number;
+  text: string;
+}
+
+async function logsRequest(
+  ctx: ContextDto,
+  url: URL,
+  target: PodLogsTarget,
+  follow: boolean,
+): Promise<Response> {
+  const params = url.searchParams;
+  const container = params.get("container") ?? undefined;
+  const previous = params.get("previous") === "true" || params.get("previous") === "1";
+  const timestamps = params.get("timestamps") === "true" || params.get("timestamps") === "1";
+  const tailRaw = params.get("tailLines");
+  const tailLines = tailRaw !== null && tailRaw !== "" ? Number(tailRaw) : undefined;
+  const sinceRaw = params.get("sinceSeconds");
+  const sinceSeconds = sinceRaw !== null && sinceRaw !== "" ? Number(sinceRaw) : undefined;
+  const sinceTime = params.get("sinceTime") ?? undefined;
+
+  const logArgs = {
+    context: backendContext(ctx),
+    namespace: target.namespace,
+    pod: target.pod,
+    container: container ?? null,
+    previous,
+    timestamps,
+    tailLines: tailLines !== undefined && Number.isFinite(tailLines) ? tailLines : null,
+    sinceSeconds: sinceSeconds !== undefined && Number.isFinite(sinceSeconds) ? sinceSeconds : null,
+    sinceTime: sinceTime ?? null,
+  };
+
+  if (!follow) {
+    try {
+      const answer = await invokeCommand<PodLogsAnswer>("freelens_pod_logs", logArgs);
+      if (answer.status !== 200) {
+        return statusFailure(answer.status, answer.text || "pod logs request failed");
+      }
+      return new Response(answer.text ?? "", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    } catch (error) {
+      return statusFailure(502, errorText(error));
+    }
+  }
+
+  const encoder = new TextEncoder();
+  let close = () => {};
+  let finished = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const finish = () => {
+        finished = true;
+        close();
+      };
+      const handle = openStream(
+        "freelens_kube_logs",
+        logArgs,
+        (rawFrame) => {
+          const frame = rawFrame as { kind: string; text?: string; message?: string };
+          if (finished) return;
+          if (frame.kind === "chunk") {
+            controller.enqueue(encoder.encode(frame.text ?? ""));
+          } else if (frame.kind === "end") {
+            finish();
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
+          } else if (frame.kind === "error") {
+            finish();
+            try {
+              controller.error(new Error(frame.message || "log stream failed"));
+            } catch {
+              // already errored
+            }
+          }
+        },
+        { stopCommand: "freelens_kube_logs_stop" },
+      );
+      close = () => handle.close();
+      handle.opened.catch((error) => {
+        if (finished) return;
+        finished = true;
+        try {
+          controller.error(new Error(errorText(error)));
+        } catch {
+          // already closed
+        }
+      });
+    },
+    cancel() {
+      finished = true;
+      close();
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+}
+
+function watchRequest(ctx: ContextDto, url: URL, init?: BridgeFetchInit): Response {
+  const encoder = new TextEncoder();
+  let close = () => {};
+  let finished = false;
+  const onAbort = () => {
+    finished = true;
+    close();
+  };
+  init?.signal?.addEventListener("abort", onAbort);
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const finishWithError = (message: string) => {
+        if (finished) return;
+        finished = true;
+        close();
+        try {
+          controller.error(new Error(message));
+        } catch {
+          // already closed
+        }
+      };
+      const handle = openStream(
+        "freelens_kube_watch",
+        {
+          context: backendContext(ctx),
+          path: url.pathname + url.search,
+        },
+        (rawFrame) => {
+          if (finished) return;
+          const frame = rawFrame as { type?: string; object?: unknown; message?: string };
+          if (frame.type === "ERROR") {
+            finishWithError(frame.message || "watch failed");
+            return;
+          }
+          if (!frame.type) return;
+          controller.enqueue(encoder.encode(JSON.stringify({ type: frame.type, object: frame.object }) + "\n"));
+        },
+        { stopCommand: "freelens_kube_watch_stop" },
+      );
+      close = () => {
+        init?.signal?.removeEventListener("abort", onAbort);
+        handle.close();
+      };
+      handle.opened.catch((error) => finishWithError(errorText(error)));
+    },
+    cancel() {
+      finished = true;
+      close();
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetchInit): Promise<Response> {
+  const method = (init?.method ?? "GET").toUpperCase();
+
+  if (method !== "GET") {
+    // Writes go through srelens capabilities (audited, confirmation-gated),
+    // never through a raw proxy. They are bridged feature by feature.
+    return statusFailure(501, "srelens-freelens: " + method + " " + url.pathname + " is not bridged yet");
+  }
+
+  debugLog(method, url.pathname + url.search);
+
+  const ctx = await contextForClusterId(target.clusterId);
+  if (!ctx) {
+    return statusFailure(404, "Unknown cluster: " + target.clusterId);
+  }
+
+  const logTarget = parsePodLogPath(url.pathname);
+  if (logTarget) {
+    const follow = url.searchParams.get("follow") === "true" || url.searchParams.get("follow") === "1";
+    return logsRequest(ctx, url, logTarget, follow);
+  }
+
+  const watch = url.searchParams.get("watch");
+  if (watch !== null && watch !== "false" && watch !== "0") {
+    return watchRequest(ctx, url, init);
+  }
+
+  try {
+    const result = await invokeCommand<{ status: number; body: unknown }>("freelens_kube_get", {
+      context: backendContext(ctx),
+      path: target.apiPath,
+    });
+    return jsonResponse(result.status, result.body);
+  } catch (error) {
+    return statusFailure(502, errorText(error));
+  }
+}
+
+export async function forkFetch(input: string | URL, init?: BridgeFetchInit): Promise<Response> {
+  const raw = typeof input === "string" ? input : input.toString();
+  let url: URL;
+  try {
+    url = new URL(raw, typeof location !== "undefined" ? location.href : undefined);
+  } catch {
+    return statusFailure(400, "Invalid URL: " + raw);
+  }
+
+  const target = parseKubeProxyUrl(url);
+  if (target) {
+    return kubeRequest(target, url, init);
+  }
+
+  if (url.hostname.endsWith(PROXY_SUFFIX)) {
+    // Other freelens-proxy routes (/api/...) are not bridged yet.
+    console.warn("[bridge] unbridged proxy request", url.href);
+    return statusFailure(501, "srelens-freelens: " + url.pathname + " is not bridged yet");
+  }
+
+  return globalThis.fetch(url.toString(), init as RequestInit);
+}

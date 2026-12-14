@@ -10,7 +10,8 @@ use std::sync::Arc;
 // pushing RSS to a high-water mark. jemalloc returns memory more eagerly.
 // This does NOT affect the srelens-server lib or the desktop crate — it's
 // a module-level static in this bin's own translation unit.
-#[cfg(not(target_env = "msvc"))]
+// srelens-freelens fork: jemalloc is not built for Windows GNU toolchains.
+#[cfg(all(unix, not(target_env = "msvc")))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 

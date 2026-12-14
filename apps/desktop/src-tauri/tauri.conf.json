@@ -5,16 +5,16 @@
   "version": "0.19.0",
   "identifier": "app.srelens.desktop",
   "build": {
-    "frontendDist": "../dist",
+    "frontendDist": "../../../freelens-ui/srelens-renderer/dist",
     "devUrl": "http://localhost:1450",
-    "beforeDevCommand": "pnpm dev",
-    "beforeBuildCommand": "pnpm build"
+    "beforeDevCommand": "pnpm -C ../../freelens-ui/srelens-renderer dev",
+    "beforeBuildCommand": "pnpm -C ../../freelens-ui/srelens-renderer build"
   },
   "app": {
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "srelens",
+        "title": "Freelens",
         "width": 1440,
         "height": 900,
         "minWidth": 960,
@@ -52,8 +52,8 @@
     "license": "MIT",
     "copyright": "Copyright (c) srelens contributors",
     "category": "DeveloperTool",
-    "shortDescription": "Kubernetes desktop workspace",
-    "longDescription": "srelens is a local-first Kubernetes desktop workspace for SREs, platform engineers, and DevOps engineers. Browse live cluster resources, inspect manifests and events, follow logs, open pod shells and port forwards, manage Helm releases, and take confirmation-gated cluster actions from one application. Cluster access uses your local kubeconfig and connects directly to the API server.",
+    "shortDescription": "Freelens UI on the srelens backend",
+    "longDescription": "srelens-freelens: the Freelens Kubernetes IDE renderer running on srelens's low-footprint Rust/Tauri backend.",
     "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",

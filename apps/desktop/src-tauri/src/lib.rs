@@ -21,6 +21,7 @@ mod extension_streams;
 mod external;
 mod files;
 mod forward;
+mod freelens_bridge;
 mod helm;
 mod host_notice;
 mod node_shells;
@@ -499,6 +500,7 @@ pub fn run() {
         // (overview_snapshot resolves context → cluster identity from them).
         .manage(cache.clone())
         .manage(WatchManager::new(cache.clone()))
+        .manage(freelens_bridge::WatchTasks::default())
         .manage(ExecManager::new(cache.clone()))
         .manage(ForwardManager::new(cache.clone()))
         .manage(McpHttpManager::new(cache.clone()))
@@ -545,6 +547,12 @@ pub fn run() {
             bridge::invoke_package_capability,
             start_resource_watch,
             stop_watch,
+            freelens_bridge::freelens_kube_get,
+            freelens_bridge::freelens_kube_watch,
+            freelens_bridge::freelens_kube_watch_stop,
+            freelens_bridge::freelens_pod_logs,
+            freelens_bridge::freelens_kube_logs,
+            freelens_bridge::freelens_kube_logs_stop,
             extension_streams::extension_stream_open,
             extension_streams::extension_stream_cancel,
             extension_streams::extension_stream_close_view,

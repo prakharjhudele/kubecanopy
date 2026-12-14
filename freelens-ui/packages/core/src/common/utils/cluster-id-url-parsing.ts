@@ -32,5 +32,10 @@ export function getClusterIdFromHost(host: string): ClusterId | undefined {
  * @returns a new URL host section
  */
 export function getClusterFrameUrl(clusterId: ClusterId) {
-  return `//${clusterId}.${location.host}`;
+  // srelens-freelens fork: cluster views are same-origin iframes served by the
+  // Tauri app (cluster-frame.html) instead of <clusterId>.<proxy host>, which
+  // only Electron's freelens-proxy could route.
+  const url = new URL("/cluster-frame.html", location.href);
+  url.searchParams.set("clusterId", clusterId);
+  return url.toString();
 }

@@ -1,3 +1,10 @@
+> **srelens-freelens fork.** This repository forks srelens and replaces the
+> desktop app's frontend with the Freelens UI: the Tauri host and Rust crates
+> here are srelens's low-footprint backend, `freelens-ui/` holds the vendored
+> Freelens renderer workspace, and `freelens-ui/srelens-renderer/` is the
+> Vite app that bridges it onto the backend. See [docs/FORK.md](docs/FORK.md)
+> for the architecture, what is bridged, and how to run it.
+
 <p align="center">
   <img src="docs/assets/logo-full.svg" alt="srelens" width="380" />
 </p>

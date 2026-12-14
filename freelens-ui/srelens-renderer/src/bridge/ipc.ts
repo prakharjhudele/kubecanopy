@@ -1,0 +1,172 @@
+// The ipcRenderer replacement Freelens code talks to. It keeps Electron's
+// surface (invoke/send/on/off) and routes requests and messages to the channel
+// handlers registered by the bridge ("main-process shim" implemented in
+// TypeScript on top of the srelens backend).
+
+export interface IpcRendererEvent {
+  senderId: number;
+  ports: never[];
+}
+
+export type IpcListener = (event: IpcRendererEvent, ...args: any[]) => void;
+export type RequestHandler = (...args: any[]) => unknown;
+export type MessageHandler = (...args: any[]) => void;
+
+const listeners = new Map<string, Set<IpcListener>>();
+const requestHandlers = new Map<string, RequestHandler>();
+const messageHandlers = new Map<string, MessageHandler>();
+const messagePrefixHandlers: Array<[string, (channel: string, ...args: any[]) => void]> = [];
+const unhandledRequests = new Set<string>();
+const unhandledMessages = new Set<string>();
+
+export function handleRequest(channel: string, handler: RequestHandler): void {
+  requestHandlers.set(channel, handler);
+}
+
+export function handleMessage(channel: string, handler: MessageHandler): void {
+  messageHandlers.set(channel, handler);
+}
+
+/** Handles every message channel whose id starts with prefix. */
+export function handleMessagePrefix(prefix: string, handler: (channel: string, ...args: any[]) => void): void {
+  messagePrefixHandlers.push([prefix, handler]);
+}
+
+export function hasRequestHandler(channel: string): boolean {
+  return requestHandlers.has(channel);
+}
+
+/** Delivers a message to every listener registered with ipcRenderer.on. */
+export function emitFromHost(channel: string, ...args: any[]): void {
+  const set = listeners.get(channel);
+  if (!set || set.size === 0) return;
+  const event: IpcRendererEvent = { senderId: 0, ports: [] };
+  for (const listener of [...set]) {
+    try {
+      listener(event, ...args);
+    } catch (error) {
+      console.error("[bridge] listener for " + channel + " threw", error);
+    }
+  }
+}
+
+async function dispatchRequest(channel: string, args: any[]): Promise<unknown> {
+  const handler = requestHandlers.get(channel);
+
+  if (!handler) {
+    if (!unhandledRequests.has(channel)) {
+      unhandledRequests.add(channel);
+      console.warn("[bridge] no handler for request channel " + channel);
+    }
+    throw new Error("[srelens-freelens] no bridge handler for request channel " + channel);
+  }
+
+  try {
+    return await handler(...args);
+  } catch (error) {
+    if (error instanceof Error) throw error;
+    throw new Error(typeof error === "string" ? error : JSON.stringify(error));
+  }
+}
+
+function dispatchMessage(channel: string, args: any[]): void {
+  const handler = messageHandlers.get(channel);
+
+  if (handler) {
+    try {
+      handler(...args);
+    } catch (error) {
+      console.error("[bridge] handler for message channel " + channel + " threw", error);
+    }
+    return;
+  }
+
+  for (const [prefix, prefixHandler] of messagePrefixHandlers) {
+    if (channel.startsWith(prefix)) {
+      try {
+        prefixHandler(channel, ...args);
+      } catch (error) {
+        console.error("[bridge] handler for message channel " + channel + " threw", error);
+      }
+      return;
+    }
+  }
+
+  if (!unhandledMessages.has(channel)) {
+    unhandledMessages.add(channel);
+    console.info("[bridge] no handler for message channel " + channel);
+  }
+}
+
+/** Lists channels the bridge did not handle, for diagnostics/tests. */
+export function unhandledChannels(): { requests: string[]; messages: string[] } {
+  return { requests: [...unhandledRequests].sort(), messages: [...unhandledMessages].sort() };
+}
+
+export interface BridgeIpcRenderer {
+  invoke(channel: string, ...args: any[]): Promise<any>;
+  send(channel: string, ...args: any[]): void;
+  on(channel: string, listener: IpcListener): BridgeIpcRenderer;
+  addListener(channel: string, listener: IpcListener): BridgeIpcRenderer;
+  once(channel: string, listener: IpcListener): BridgeIpcRenderer;
+  off(channel: string, listener: IpcListener): BridgeIpcRenderer;
+  removeListener(channel: string, listener: IpcListener): BridgeIpcRenderer;
+  removeAllListeners(channel?: string): BridgeIpcRenderer;
+  listenerCount(channel: string): number;
+}
+
+export const ipcRenderer: BridgeIpcRenderer = {
+  async invoke(channel: string, ...args: any[]): Promise<any> {
+    return dispatchRequest(channel, args);
+  },
+
+  send(channel: string, ...args: any[]): void {
+    dispatchMessage(channel, args);
+  },
+
+  on(channel: string, listener: IpcListener): BridgeIpcRenderer {
+    let set = listeners.get(channel);
+    if (!set) listeners.set(channel, (set = new Set()));
+    set.add(listener);
+    return ipcRenderer;
+  },
+
+  addListener(channel: string, listener: IpcListener): BridgeIpcRenderer {
+    return ipcRenderer.on(channel, listener);
+  },
+
+  once(channel: string, listener: IpcListener): BridgeIpcRenderer {
+    const wrapper: IpcListener = (event, ...args) => {
+      ipcRenderer.off(channel, wrapper);
+      listener(event, ...args);
+    };
+    (wrapper as { listener?: IpcListener }).listener = listener;
+    return ipcRenderer.on(channel, wrapper);
+  },
+
+  off(channel: string, listener: IpcListener): BridgeIpcRenderer {
+    const set = listeners.get(channel);
+    if (!set) return ipcRenderer;
+    for (const candidate of [...set]) {
+      if (candidate === listener || (candidate as { listener?: IpcListener }).listener === listener) {
+        set.delete(candidate);
+      }
+    }
+    if (set.size === 0) listeners.delete(channel);
+    return ipcRenderer;
+  },
+
+  removeListener(channel: string, listener: IpcListener): BridgeIpcRenderer {
+    return ipcRenderer.off(channel, listener);
+  },
+
+  removeAllListeners(channel?: string): BridgeIpcRenderer {
+    if (channel === undefined) listeners.clear();
+    else listeners.delete(channel);
+    return ipcRenderer;
+  },
+
+  listenerCount(channel: string): number {
+    return listeners.get(channel)?.size ?? 0;
+  },
+};

@@ -34,3 +34,8 @@ coverage/
 
 # Prepared by the macOS release bundle hook.
 /apps/desktop/src-tauri/sidecars/
+
+# srelens-freelens: Freelens renderer build output (freelens-ui is a nested pnpm workspace)
+freelens-ui/srelens-renderer/dist
+freelens-ui/**/.turbo
+freelens-ui/**/coverage
