@@ -187,7 +187,7 @@ async function logsRequest(
   });
 }
 
-function watchRequest(ctx: ContextDto, url: URL, init?: BridgeFetchInit): Response {
+function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit): Response {
   const encoder = new TextEncoder();
   let close = () => {};
   let finished = false;
@@ -213,7 +213,7 @@ function watchRequest(ctx: ContextDto, url: URL, init?: BridgeFetchInit): Respon
         "freelens_kube_watch",
         {
           context: backendContext(ctx),
-          path: url.pathname + url.search,
+          path: apiPath,
         },
         (rawFrame) => {
           if (finished) return;
@@ -261,7 +261,9 @@ async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetch
     return statusFailure(404, "Unknown cluster: " + target.clusterId);
   }
 
-  const logTarget = parsePodLogPath(url.pathname);
+  // url.pathname still carries the /api-kube prefix; the Kubernetes path starts after it.
+  const kubePathname = url.pathname.slice("/api-kube".length);
+  const logTarget = parsePodLogPath(kubePathname);
   if (logTarget) {
     const follow = url.searchParams.get("follow") === "true" || url.searchParams.get("follow") === "1";
     return logsRequest(ctx, url, logTarget, follow);
@@ -269,7 +271,7 @@ async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetch
 
   const watch = url.searchParams.get("watch");
   if (watch !== null && watch !== "false" && watch !== "0") {
-    return watchRequest(ctx, url, init);
+    return watchRequest(ctx, target.apiPath, init);
   }
 
   try {

@@ -1,9 +1,27 @@
-import { describe, expect, it } from "vitest";
-import { parseKubeProxyUrl, parsePodLogPath } from "./fetch";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const context = {
+  name: "demo",
+  stableId: "/home/user/.kube/config#demo",
+  key: "demo-key",
+  pinnedId: "pinned-demo",
+  cluster: "demo",
+  server: "https://demo.example",
+  namespace: "default",
+  isCurrent: true,
+  isLocal: false,
+  sourceFile: "/home/user/.kube/config",
+  authKind: "client certificate",
+};
+
+function parseKubeProxyUrl(url: URL) {
+  return import("./fetch").then((m) => m.parseKubeProxyUrl(url));
+}
 
 describe("parseKubeProxyUrl", () => {
-  it("recognises cluster kube-api origins", () => {
-    const target = parseKubeProxyUrl(
+  it("recognises cluster kube-api origins", async () => {
+    const { parseKubeProxyUrl: parse } = await import("./fetch");
+    const target = parse(
       new URL("https://ctx0123456789abcdef.renderer.freelens.app/api-kube/api/v1/namespaces/default/pods?watch=true"),
     );
 
@@ -13,25 +31,176 @@ describe("parseKubeProxyUrl", () => {
     });
   });
 
-  it("ignores the root frame origin and other proxy routes", () => {
-    expect(parseKubeProxyUrl(new URL("https://renderer.freelens.app/api-kube/api/v1/pods"))).toBeUndefined();
+  it("ignores the root frame origin and other proxy routes", async () => {
+    const { parseKubeProxyUrl: parse } = await import("./fetch");
+    expect(parse(new URL("https://renderer.freelens.app/api-kube/api/v1/pods"))).toBeUndefined();
     expect(
-      parseKubeProxyUrl(new URL("https://ctx0123456789abcdef.renderer.freelens.app/api/metrics?start=1")),
+      parse(new URL("https://ctx0123456789abcdef.renderer.freelens.app/api/metrics?start=1")),
     ).toBeUndefined();
-    expect(parseKubeProxyUrl(new URL("https://example.com/api-kube/api/v1/pods"))).toBeUndefined();
+    expect(parse(new URL("https://example.com/api-kube/api/v1/pods"))).toBeUndefined();
   });
 });
 
 describe("parsePodLogPath", () => {
-  it("extracts namespace and pod from a pod log path", () => {
-    expect(parsePodLogPath("/api/v1/namespaces/default/pods/web-7d9c/log")).toEqual({
+  it("extracts namespace and pod from a pod log path", async () => {
+    const { parsePodLogPath: parse } = await import("./fetch");
+    expect(parse("/api/v1/namespaces/default/pods/web-7d9c/log")).toEqual({
       namespace: "default",
       pod: "web-7d9c",
     });
   });
 
-  it("ignores other paths", () => {
-    expect(parsePodLogPath("/api/v1/namespaces/default/pods/web-7d9c")).toBeUndefined();
-    expect(parsePodLogPath("/api/v1/namespaces/default/pods")).toBeUndefined();
+  it("ignores other paths", async () => {
+    const { parsePodLogPath: parse } = await import("./fetch");
+    expect(parse("/api/v1/namespaces/default/pods/web-7d9c")).toBeUndefined();
+    expect(parse("/api/v1/namespaces/default/pods")).toBeUndefined();
+  });
+});
+
+describe("forkFetch against the bridge backend", () => {
+  type Invoke = (command: string, args?: Record<string, any>) => Promise<unknown>;
+  let calls: Array<{ command: string; args?: Record<string, any> }>;
+  let handler: Invoke;
+
+  beforeEach(() => {
+    vi.resetModules();
+    calls = [];
+    handler = async (command, args) => {
+      if (command === "invoke_capability" && args?.id === "k8s.listContexts") {
+        return { contexts: [context] };
+      }
+      return null;
+    };
+    (globalThis as any).__SRELENS_BRIDGE_MOCK__ = {
+      invoke: (command: string, args?: Record<string, any>) => {
+        calls.push({ command, args });
+        return handler(command, args);
+      },
+      listen: async () => () => {},
+    };
+  });
+
+  it("answers list GETs through freelens_kube_get with the context's pinned id", async () => {
+    handler = async (command, args) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_get") {
+        expect(args).toEqual({ context: "pinned-demo", path: "/api/v1/namespaces/default/pods?limit=500" });
+        return { status: 200, body: { apiVersion: "v1", kind: "PodList", items: [{ metadata: { name: "a" } }] } };
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+
+    const res = await forkFetch(
+      "https://ctx0000000000000000.renderer.freelens.app/api-kube/api/v1/namespaces/default/pods?limit=500",
+    );
+
+    // The cluster id above does not match the context's derived id, so the bridge answers 404.
+    expect(res.status).toBe(404);
+
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+    const ok = await forkFetch(
+      "https://" + id + ".renderer.freelens.app/api-kube/api/v1/namespaces/default/pods?limit=500",
+    );
+    expect(ok.status).toBe(200);
+    await expect(ok.json()).resolves.toMatchObject({ kind: "PodList" });
+  });
+
+  it("passes Kubernetes API error statuses through as Status responses", async () => {
+    handler = async (command) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_get") {
+        return {
+          status: 403,
+          body: { kind: "Status", status: "Failure", reason: "Forbidden", message: "pods is forbidden", code: 403 },
+        };
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch("https://" + id + ".renderer.freelens.app/api-kube/api/v1/pods");
+
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toMatchObject({ reason: "Forbidden" });
+  });
+
+  it("reads pod logs once through freelens_pod_logs", async () => {
+    handler = async (command, args) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_pod_logs") {
+        return { status: 200, text: "hello from pod\n" };
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch(
+      "https://" + id + ".renderer.freelens.app/api-kube/api/v1/namespaces/default/pods/web-7d9c/log?container=web&tailLines=50&timestamps=true",
+      { method: "GET" },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/plain");
+    await expect(res.text()).resolves.toBe("hello from pod\n");
+    expect(calls.find((call) => call.command === "freelens_pod_logs")?.args).toEqual({
+      context: "pinned-demo",
+      namespace: "default",
+      pod: "web-7d9c",
+      container: "web",
+      previous: false,
+      timestamps: true,
+      tailLines: 50,
+      sinceSeconds: null,
+      sinceTime: null,
+    });
+  });
+
+  it("turns watch frames into NDJSON lines", async () => {
+    handler = async (command, args) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_watch") {
+        expect(args?.path).toBe("/api/v1/namespaces/default/pods?watch=1");
+        const onFrame = args?.onFrame as (frame: unknown) => void;
+        onFrame({ type: "ADDED", object: { kind: "Pod", metadata: { name: "web-7d9c" } } });
+        return args?.channel;
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch(
+      "https://" + id + ".renderer.freelens.app/api-kube/api/v1/namespaces/default/pods?watch=1",
+      { method: "GET" },
+    );
+
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    const line = new TextDecoder().decode(first.value);
+    expect(JSON.parse(line)).toEqual({
+      type: "ADDED",
+      object: { kind: "Pod", metadata: { name: "web-7d9c" } },
+    });
+  });
+
+  it("refuses writes (mutations belong to srelens capabilities)", async () => {
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch("https://" + id + ".renderer.freelens.app/api-kube/api/v1/namespaces/default/pods", {
+      method: "DELETE",
+    });
+
+    expect(res.status).toBe(501);
+    expect(calls).toEqual([]);
   });
 });
