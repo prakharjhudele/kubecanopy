@@ -383,7 +383,8 @@ export function registerBridgeHandlers(): void {
   /* --- misc requests the shell makes while rendering preferences --- */
 
   handleRequest("get-latest-version-channel", () => null);
-  handleRequest("resolve-system-proxy-channel", async () => ({}));
+  // No HTTP proxy sits in front of the bridge: answer "connect directly".
+  handleRequest("resolve-system-proxy-channel", async () => "");
   handleRequest("request-freelens-proxy-certificate", () => ({
     cert: "",
     key: "",
