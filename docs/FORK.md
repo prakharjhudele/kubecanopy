@@ -80,6 +80,16 @@ Vendored Freelens changes (kept minimal, marked `srelens-freelens fork`):
 - `freelens/package.json`, `packages/core/package.json`: engines accept Node 26
   as well as 24.
 
+Other fork-touched files outside the renderer:
+
+- `apps/desktop/src-tauri/Cargo.toml`: adds `http`, `futures` and `kube` as
+  direct dependencies for `freelens_bridge.rs` (all were already in the
+  workspace dependency graph).
+- `crates/server/Cargo.toml`, `crates/server/src/bin/srelens-server.rs`:
+  jemalloc stays enabled for every non-MSVC Unix target but is skipped for
+  Windows GNU toolchains too, where `tikv-jemalloc-sys` cannot build;
+  behaviour on MSVC Windows and on Unix is unchanged.
+
 ## What works (first milestone: vertical slice)
 
 Verified in the browser harness (see below) with a mocked backend, and wired
