@@ -151,14 +151,16 @@ desktop host (stable Rust; on Windows MSVC or a GNU toolchain with MinGW).
 # 1. Frontend dependencies (vendored Freelens workspace + the fork renderer)
 cd freelens-ui
 pnpm install
+cd ..
 
 # 2. Renderer only: build, typecheck, tests
-pnpm -C srelens-renderer build      # -> srelens-renderer/dist
-pnpm -C srelens-renderer typecheck
-pnpm -C srelens-renderer test
+pnpm -C freelens-ui/srelens-renderer build      # -> freelens-ui/srelens-renderer/dist
+pnpm -C freelens-ui/srelens-renderer typecheck
+pnpm -C freelens-ui/srelens-renderer test
 
 # 3. Desktop app (Tauri host serving freelens-ui/srelens-renderer)
-pnpm tauri dev                      # from the repository root; runs beforeDevCommand
+pnpm install                       # repository root: srelens workspace deps (@tauri-apps/cli, ...)
+pnpm tauri dev                     # runs tauri dev; beforeDevCommand starts the renderer Vite server
 ```
 
 The srelens root scripts and workspace remain in place; the srelens React UI
