@@ -136,7 +136,15 @@ class NonInjectedMonacoEditor extends React.Component<MonacoEditorProps & Depend
   }
 
   get options(): editor.IStandaloneEditorConstructionOptions {
-    return merge({}, this.observableProps.state.editorConfiguration, this.observableProps.options);
+    // srelens-freelens fork: the EditContext input path loses paste events in
+    // Tauri WebViews (Add Clusters from Kubeconfig cannot paste). Use Monaco's
+    // textarea-based input instead so clipboard paste works.
+    return merge(
+      {},
+      this.observableProps.state.editorConfiguration,
+      { editContext: false },
+      this.observableProps.options,
+    );
   }
 
   private get logMetadata() {

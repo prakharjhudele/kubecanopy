@@ -20,6 +20,7 @@ import { WebSocketApiState } from "@freelens-core/renderer/api/websocket-api";
 import type { DiContainerForInjection } from "@ogre-tools/injectable";
 import { currentFrameClusterId } from "./cluster-id";
 import { backendContext, contextForClusterId, listContexts, type ContextDto } from "./contexts";
+import { getSyncedKubeconfigFiles } from "./kubeconfig-sync";
 import { errorText } from "./responses";
 import { invokeCommand, openStream } from "./transport";
 
@@ -31,6 +32,15 @@ interface TerminalTarget {
   kind: SessionKind;
   ctx: ContextDto;
   args: Record<string, unknown>;
+}
+
+async function extraKubeconfigsFor(ctx: ContextDto): Promise<string[]> {
+  const files = new Set<string>();
+
+  if (ctx.sourceFile) files.add(ctx.sourceFile);
+  for (const file of await getSyncedKubeconfigFiles()) files.add(file);
+
+  return [...files];
 }
 
 function initialCols(query: TerminalApiQuery): number {
@@ -289,6 +299,7 @@ export class BridgeTerminalApi extends TerminalApi {
     };
 
     const ctx = await this.resolveContext();
+    const extraKubeconfigs = await extraKubeconfigsFor(ctx);
 
     if (this.transportMode === "standalone" || type === "standalone") {
       return {
@@ -296,7 +307,7 @@ export class BridgeTerminalApi extends TerminalApi {
         ctx,
         args: {
           context: backendContext(ctx),
-          extraKubeconfigs: [],
+          extraKubeconfigs,
           command: null,
           namespace: ctx.namespace || null,
           readOnly: null,
@@ -345,7 +356,7 @@ export class BridgeTerminalApi extends TerminalApi {
       ctx,
       args: {
         context: backendContext(ctx),
-        extraKubeconfigs: [],
+        extraKubeconfigs,
         command: null,
         namespace: ctx.namespace || null,
         readOnly: null,

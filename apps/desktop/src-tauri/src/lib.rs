@@ -50,7 +50,10 @@ use bridge::{invoke_capability, AppAudit, AppRegistry};
 use bundle_cmd::{bundle_export, bundle_import, bundle_pick_file, bundle_preview};
 use exec::{exec_close, exec_input, exec_resize, start_pod_exec};
 use external::open_external;
-use files::{pick_kubeconfig_files, save_bytes_file, save_pasted_kubeconfig, save_text_file};
+use files::{
+    freelens_expand_kubeconfig_paths, freelens_pick_paths, freelens_user_directories,
+    pick_kubeconfig_files, save_bytes_file, save_pasted_kubeconfig, save_text_file,
+};
 use forward::{list_forwards, start_port_forward, stop_port_forward};
 use helm::{helm_op_close, start_helm_op};
 use logs::{export_log_spool, quit as quit_logs, read_log_spool, start_log_stream, stop_log_stream};
@@ -223,6 +226,11 @@ async fn watch_kubeconfig_files(app_handle: tauri::AppHandle, cache: std::sync::
         for managed in srelens_registry::managed_kubeconfig_files() {
             if !paths.contains(&managed) {
                 paths.push(managed);
+            }
+        }
+        for synced in crate::files::synced_kubeconfig_files() {
+            if !paths.contains(&synced) {
+                paths.push(synced);
             }
         }
         paths
@@ -579,6 +587,9 @@ pub fn run() {
             open_external,
             pick_kubeconfig_files,
             save_pasted_kubeconfig,
+            freelens_pick_paths,
+            freelens_user_directories,
+            freelens_expand_kubeconfig_paths,
             bundle_export,
             bundle_pick_file,
             bundle_preview,

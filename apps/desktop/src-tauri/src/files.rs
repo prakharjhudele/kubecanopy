@@ -3,7 +3,7 @@
 //! (and other text) downloads go through here.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager, Runtime};
@@ -39,6 +39,134 @@ fn save_with_dialog<R: Runtime>(app: &AppHandle<R>, filename: &str, content: &[u
     let path = file.as_path().ok_or("invalid save path")?.to_path_buf();
     fs::write(&path, content).map_err(|e| e.to_string())?;
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Home and kube directory for the Freelens path pickers.
+#[derive(serde::Serialize)]
+pub struct UserDirectories {
+    pub home: String,
+    pub kube: String,
+}
+
+#[tauri::command]
+pub fn freelens_user_directories() -> UserDirectories {
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|home| !home.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_default();
+    let kube = if home.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        home.join(".kube")
+    };
+    UserDirectories {
+        home: home.to_string_lossy().into_owned(),
+        kube: kube.to_string_lossy().into_owned(),
+    }
+}
+
+/// Native file/folder picker for the Freelens path-picking dialog.
+///
+/// The plugin cannot offer a combined file+folder dialog, so when a caller
+/// asks for both (macOS "Sync kubeconfig(s)") files are picked; callers that
+/// ask for directories only get a folder picker.
+#[tauri::command]
+pub async fn freelens_pick_paths<R: Runtime>(
+    app: AppHandle<R>,
+    directories: Option<bool>,
+    files: Option<bool>,
+    multiple: Option<bool>,
+    default_path: Option<String>,
+    title: Option<String>,
+) -> Result<Vec<String>, String> {
+    let mut builder = app.dialog().file();
+    if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
+        builder = builder.set_title(title);
+    }
+    if let Some(directory) = default_path.map(PathBuf::from).filter(|path| path.is_dir()) {
+        builder = builder.set_directory(directory);
+    }
+
+    let multiple = multiple.unwrap_or(true);
+    let want_directories = directories.unwrap_or(false);
+    let want_files = files.unwrap_or(true);
+    let picked = if want_directories && !want_files {
+        if multiple {
+            builder.blocking_pick_folders()
+        } else {
+            builder.blocking_pick_folder().map(|folder| vec![folder])
+        }
+    } else if multiple {
+        builder.blocking_pick_files()
+    } else {
+        builder.blocking_pick_file().map(|file| vec![file])
+    };
+
+    Ok(picked
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|file| {
+            file.as_path()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+        .collect())
+}
+
+/// The folders selected for kubeconfig syncing, kept so the host's
+/// kubeconfig watcher can notice files added to a synced folder.
+static SYNCED_KUBECONFIG_ROOTS: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> =
+    std::sync::OnceLock::new();
+
+/// Valid kubeconfig files currently in the synced folders.
+pub fn synced_kubeconfig_files() -> Vec<PathBuf> {
+    let Some(lock) = SYNCED_KUBECONFIG_ROOTS.get() else {
+        return Vec::new();
+    };
+    let Ok(roots) = lock.lock() else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for root in roots.iter().filter(|root| root.is_dir()) {
+        for file in srelens_kube::connect::discover_kubeconfig_files_in(root) {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    files
+}
+
+/// Expand selected kubeconfig folders/files into the valid kubeconfig files
+/// the renderer passes as additional paths to `k8s.listContexts`.
+#[tauri::command]
+pub fn freelens_expand_kubeconfig_paths(paths: Vec<String>) -> Vec<String> {
+    let roots: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    *SYNCED_KUBECONFIG_ROOTS
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = roots.clone();
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    for path in roots {
+        if path.is_dir() {
+            for file in srelens_kube::connect::discover_kubeconfig_files_in(&path) {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        } else if path.is_file()
+            && srelens_kube::connect::is_valid_kubeconfig_file(&path)
+            && !files.contains(&path)
+        {
+            files.push(path);
+        }
+    }
+    files
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Select one or more existing kubeconfig files and return filesystem paths.
@@ -172,5 +300,23 @@ current-context: ctx
         assert!(!e.is_empty());
         // Both refusals fired before the directory was ever created.
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn expand_kubeconfig_paths_finds_valid_files_in_a_folder_and_ignores_junk() {
+        let dir = temp_dir("expand");
+        let nested = dir.join("cluster-a");
+        fs::create_dir_all(&nested).unwrap();
+        let valid = nested.join("config.yaml");
+        fs::write(&valid, VALID_KUBECONFIG).unwrap();
+        fs::write(dir.join("notes.txt"), "not a kubeconfig").unwrap();
+
+        let expanded = freelens_expand_kubeconfig_paths(vec![
+            dir.to_string_lossy().into_owned(),
+            valid.to_string_lossy().into_owned(),
+            dir.join("missing").to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(expanded, vec![valid.to_string_lossy().into_owned()]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

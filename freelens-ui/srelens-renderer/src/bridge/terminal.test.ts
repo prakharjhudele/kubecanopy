@@ -185,7 +185,7 @@ describe("BridgeTerminalApi", () => {
     await api.connect();
     expect(calls.find((call) => call.command === "start_terminal")?.args).toMatchObject({
       context: "pinned-demo",
-      extraKubeconfigs: [],
+      extraKubeconfigs: ["/home/user/.kube/config"],
       command: null,
       namespace: "default",
     });

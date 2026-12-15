@@ -1,5 +1,6 @@
 import { invokeCapability } from "./backend";
 import { clusterIdForContextKey } from "./cluster-id";
+import { getSyncedKubeconfigFiles } from "./kubeconfig-sync";
 
 /** Subset of srelens k8s.listContexts' ContextDto the bridge uses. */
 export interface ContextDto {
@@ -24,26 +25,41 @@ interface ListContextsOut {
 }
 
 let cache: ListContextsOut | undefined;
-let inflight: Promise<ListContextsOut> | undefined;
+let inflight: { generation: number; promise: Promise<ListContextsOut> } | undefined;
+let generation = 0;
 
 export async function listContexts(refresh = false): Promise<ContextDto[]> {
   if (refresh) {
     cache = undefined;
+    generation += 1;
+    inflight = undefined;
   }
-  if (!cache) {
-    if (!inflight) {
-      inflight = invokeCapability<ListContextsOut>("k8s.listContexts", {}).finally(() => {
-        inflight = undefined;
-      });
-    }
-    try {
-      cache = await inflight;
-    } catch (error) {
-      console.warn("[bridge] k8s.listContexts failed", error);
-      return [];
-    }
+  if (cache) return cache.contexts;
+
+  if (!inflight || inflight.generation !== generation) {
+    const current = generation;
+    const promise = (async () => {
+      const syncFiles = await getSyncedKubeconfigFiles(refresh);
+
+      return invokeCapability<ListContextsOut>("k8s.listContexts", { paths: syncFiles });
+    })();
+
+    inflight = { generation: current, promise };
+    promise
+      .then((result) => {
+        if (current === generation) cache = result;
+      })
+      .catch(() => {});
   }
-  return cache.contexts;
+
+  try {
+    const result = await inflight.promise;
+
+    return result.contexts;
+  } catch (error) {
+    console.warn("[bridge] k8s.listContexts failed", error);
+    return [];
+  }
 }
 
 export function invalidateContexts(): void {

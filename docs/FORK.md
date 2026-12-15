@@ -216,6 +216,17 @@ end-to-end to Rust commands/capabilities for real clusters:
 12. **Helm charts**: Charts list, chart detail (versions, README, default
     values) and repository list/add/remove from Preferences, using the local
     `helm` CLI where srelens has no capability.
+13. **Add clusters from kubeconfig**: the Freelens Add Cluster page parses and
+    validates pasted YAML in the renderer, saves it through
+    `save_pasted_kubeconfig` into the managed kubeconfigs folder, and refreshes
+    the catalog. Monaco runs with `editContext: false` because the WebView's
+    EditContext input path dropped paste events.
+14. **Sync kubeconfig folder(s)/file(s)**: the catalog add menu opens a native
+    picker (`freelens_pick_paths`); selected entries persist in the
+    `lens-user-store` preference and are expanded by
+    `freelens_expand_kubeconfig_paths` into the additional `paths` passed to
+    `k8s.listContexts`. The host watcher also scans synced folders and emits
+    `kubeconfig-changed` when files appear, refresh, or disappear.
 
 Because the read bridge is generic over Kubernetes API paths, every read-only
 Freelens list/detail/YAML screen using `KubeApi`/`KubeJsonApi` works the same
@@ -244,9 +255,11 @@ way without per-kind code.
   listed above answer 501.
 - **Extensions**: extension discovery/install/loading and the extension API
   host (currently the loader is told there are zero installed extensions).
-- **Cluster management**: add/paste kubeconfig, delete contexts, cluster
-  settings persistence (srelens capabilities exist for adding/deleting
-  contexts: `k8s.deleteContext`, files commands `save_pasted_kubeconfig`).
+- **Cluster management**: deleting contexts (`k8s.deleteContext`) and cluster
+  settings persistence are not wired yet. Adding from pasted kubeconfig and
+  syncing kubeconfig folders/files work; the Tauri dialog has no combined
+  file+folder mode, so the macOS "Sync kubeconfig(s)" item picks files (use
+  Preferences for a folder).
 - **Preferences**: stores persist in `localStorage` only; wiring them to
   srelens settings/capabilities would make preferences shared across windows
   and with the backend.

@@ -19,10 +19,10 @@ const contexts = [
 ];
 
 function installMock() {
-  const calls: Array<{ id?: string; command: string }> = [];
+  const calls: Array<{ id?: string; command: string; args?: Record<string, any> }> = [];
   (globalThis as any).__SRELENS_BRIDGE_MOCK__ = {
     async invoke(command: string, args?: Record<string, any>) {
-      calls.push({ command, id: args?.id });
+      calls.push({ command, id: args?.id, args });
       if (command === "invoke_capability") {
         if (args?.id === "k8s.listContexts") return { contexts };
         if (args?.id === "k8s.listApiKinds") {
@@ -34,6 +34,14 @@ function installMock() {
           };
         }
       }
+      if (command === "freelens_user_directories") return { home: "/home/user", kube: "/home/user/.kube" };
+      if (command === "freelens_pick_paths") return ["/tmp/kube"];
+      if (command === "freelens_expand_kubeconfig_paths") {
+        return ((args?.paths as string[] | undefined) ?? []).flatMap((path) =>
+          path === "/tmp/kube" ? ["/tmp/kube/config"] : [],
+        );
+      }
+      if (command === "save_pasted_kubeconfig") return "/home/user/.config/KubeCanopy/kubeconfigs/pasted-1.yaml";
       return null;
     },
     async listen() {
@@ -126,5 +134,84 @@ describe("bridge handlers", () => {
     expect(await ipc.ipcRenderer.invoke("initial-imported-themes")).toEqual({ themes: [], invalidFiles: [] });
     expect(await ipc.ipcRenderer.invoke("extension-loader:main:state")).toEqual([]);
     expect(typeof (await ipc.ipcRenderer.invoke("installation-id"))).toBe("string");
+  });
+
+  it("parses pasted kubeconfig contexts and saves a valid config", async () => {
+    const calls = installMock();
+    const { ipc } = await loadBridge();
+    const valid = [
+      "apiVersion: v1",
+      "kind: Config",
+      "clusters:",
+      "- name: demo2",
+      "  cluster:",
+      "    server: https://demo2.example",
+      "contexts:",
+      "- name: demo2",
+      "  context:",
+      "    cluster: demo2",
+      "    user: u",
+      "users:",
+      "- name: u",
+      "  user: {}",
+      "current-context: demo2",
+    ].join("\n");
+
+    await expect(ipc.ipcRenderer.invoke("parse-pasted-kubeconfig", valid)).resolves.toEqual({
+      contexts: [{ name: "demo2" }],
+    });
+
+    await expect(ipc.ipcRenderer.invoke("parse-pasted-kubeconfig", "contexts: nope")).resolves.toMatchObject({
+      contexts: [],
+      error: expect.stringContaining("array"),
+    });
+    await expect(ipc.ipcRenderer.invoke("parse-pasted-kubeconfig", "clusters: []\ncontexts:\n- name: broken\n  context:\n    cluster: nope\n    user: u\nusers:\n- name: u\n")).resolves.toMatchObject({
+      contexts: [{ name: "broken", error: expect.stringContaining("cluster") }],
+    });
+
+    await expect(ipc.ipcRenderer.invoke("add-pasted-kubeconfig", valid)).resolves.toEqual({ callWasSuccessful: true });
+    expect(calls.find((call) => call.command === "save_pasted_kubeconfig")?.args).toMatchObject({
+      content: valid,
+      name: null,
+    });
+    await vi.waitFor(() =>
+      expect(calls.some((call) => call.command === "invoke_capability" && call.id === "k8s.listContexts")).toBe(true),
+    );
+  });
+
+  it("opens the native path picker and passes synced kubeconfig entries to listContexts", async () => {
+    const calls = installMock();
+    const { ipc } = await loadBridge();
+
+    await expect(
+      ipc.ipcRenderer.invoke("open-path-picking-dialog", {
+        properties: ["openDirectory", "multiSelections"],
+        message: "Sync folder(s)",
+        defaultPath: "/home/user/.kube",
+      }),
+    ).resolves.toEqual({ canceled: false, paths: ["/tmp/kube"] });
+    expect(calls.find((call) => call.command === "freelens_pick_paths")?.args).toMatchObject({
+      directories: true,
+      files: false,
+      multiple: true,
+      defaultPath: "/home/user/.kube",
+      title: "Sync folder(s)",
+    });
+
+    ipc.ipcRenderer.send("store-sync-main:core:lens-user-store", {
+      preferences: { syncKubeconfigEntries: [{ filePath: "/tmp/kube" }] },
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.command === "invoke_capability" &&
+            call.id === "k8s.listContexts" &&
+            call.args?.input?.paths?.includes("/tmp/kube/config"),
+        ),
+      ).toBe(true),
+    );
+    expect(calls.some((call) => call.command === "freelens_expand_kubeconfig_paths")).toBe(true);
   });
 });
