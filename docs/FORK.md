@@ -227,6 +227,13 @@ end-to-end to Rust commands/capabilities for real clusters:
     `freelens_expand_kubeconfig_paths` into the additional `paths` passed to
     `k8s.listContexts`. The host watcher also scans synced folders and emits
     `kubeconfig-changed` when files appear, refresh, or disappear.
+15. **Window actions and the hamburger menu**: minimize/maximize/close requests
+    (including double-clicking the Freelens top bar) go to the host through
+    `freelens_window_action`; the hamburger opens a native Tauri popup menu
+    with Back, Forward, Reload, Toggle Full Screen, Toggle Developer Tools and
+    Close Window. The KubeCanopy window keeps its native OS title bar, so the
+    renderer's own minimize/maximize/close buttons are hidden to avoid a second
+    set.
 
 Because the read bridge is generic over Kubernetes API paths, every read-only
 Freelens list/detail/YAML screen using `KubeApi`/`KubeJsonApi` works the same
@@ -263,7 +270,9 @@ way without per-kind code.
 - **Preferences**: stores persist in `localStorage` only; wiring them to
   srelens settings/capabilities would make preferences shared across windows
   and with the backend.
-- **Multi-window / tray / deep links / menus**: window actions are no-ops.
+- **Multi-window / tray / deep links / full application menu**: window actions
+  and the hamburger popup are bridged; the full Freelens File/Edit/Help
+  application menu, tray integration and multi-window management are not.
 - **User-facing error reporting for unbridged channels**: unknown channels log
   once (`[bridge] no handler for …`) and reject; they show up in Freelens's
   error notifications or console.

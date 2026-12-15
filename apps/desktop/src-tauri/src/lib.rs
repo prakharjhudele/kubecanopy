@@ -1,4 +1,5 @@
 mod app_log;
+mod app_menu;
 mod audit_export;
 mod deep_link;
 mod appimage;
@@ -45,6 +46,7 @@ mod window_blur;
 mod window_streams;
 
 use app_log::{app_log_path, read_app_log, reveal_app_log};
+use app_menu::{freelens_open_app_menu, freelens_window_action};
 use audit_export::{mcp_audit_retained, save_audit_export};
 use bridge::{invoke_capability, AppAudit, AppRegistry};
 use bundle_cmd::{bundle_export, bundle_import, bundle_pick_file, bundle_preview};
@@ -585,6 +587,8 @@ pub fn run() {
             save_text_file,
             save_bytes_file,
             open_external,
+            freelens_open_app_menu,
+            freelens_window_action,
             pick_kubeconfig_files,
             save_pasted_kubeconfig,
             freelens_pick_paths,

@@ -12,3 +12,12 @@
   margin: 0 auto 6px;
   background: url("./assets/kubecanopy.svg") center / contain no-repeat;
 }
+
+/* KubeCanopy runs in a native-decorated Tauri window. The OS title bar already
+   provides minimize / maximize / close, so hide the Freelens top-bar copies
+   that would otherwise show a second set of window controls. */
+[data-testid="window-minimize"],
+[data-testid="window-maximize"],
+[data-testid="window-close"] {
+  display: none !important;
+}

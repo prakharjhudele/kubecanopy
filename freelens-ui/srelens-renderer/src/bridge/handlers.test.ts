@@ -214,4 +214,22 @@ describe("bridge handlers", () => {
     );
     expect(calls.some((call) => call.command === "freelens_expand_kubeconfig_paths")).toBe(true);
   });
+
+  it("forwards window actions and the hamburger app menu to the host", async () => {
+    const calls = installMock();
+    const { ipc } = await loadBridge();
+
+    await ipc.ipcRenderer.invoke("window:window-action", "minimize");
+    await ipc.ipcRenderer.invoke("window:window-action", "toggle-maximize");
+    ipc.ipcRenderer.send("window:open-app-context-menu");
+
+    expect(
+      calls
+        .filter((call) => call.command === "freelens_window_action")
+        .map((call) => call.args?.action),
+    ).toEqual(["minimize", "toggle-maximize"]);
+    await vi.waitFor(() =>
+      expect(calls.some((call) => call.command === "freelens_open_app_menu")).toBe(true),
+    );
+  });
 });

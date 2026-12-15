@@ -573,8 +573,21 @@ export function registerBridgeHandlers(): void {
 
   /* --- window actions --- */
 
-  handleRequest("window:window-action", () => undefined);
-  handleMessage("window:open-app-context-menu", () => {});
+  handleRequest("window:window-action", async (action: unknown) => {
+    if (typeof action !== "string" || !action) return;
+
+    try {
+      await invokeCommand("freelens_window_action", { action });
+    } catch (error) {
+      console.warn("[bridge] window action failed", error);
+    }
+  });
+
+  handleMessage("window:open-app-context-menu", () => {
+    void invokeCommand("freelens_open_app_menu", {}).catch((error) => {
+      console.warn("[bridge] could not open the application menu", error);
+    });
+  });
 
   /* --- frame communication admin channel (messaging-for-renderer) --- */
 
