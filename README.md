@@ -31,8 +31,9 @@ The same backend still powers the `srectl` terminal UI and the MCP server.
   <img src="docs/assets/screenshots/kubecanopy/workloads-overview.webp" alt="KubeCanopy workloads overview in the Freelens UI: pod, deployment, daemon set and replica set health at a glance" width="100%">
 </p>
 
-The screenshots in this README are the actual KubeCanopy desktop app. They are
-the Freelens UI described above — not the srelens React UI.
+The screenshots in this README show the KubeCanopy renderer — the same
+Freelens UI the desktop app serves — against a demo cluster. This is not the
+srelens React UI.
 
 <table>
   <tr>
