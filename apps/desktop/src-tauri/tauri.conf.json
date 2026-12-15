@@ -77,6 +77,9 @@
         ],
         "desktopTemplate": "linux/kubecanopy.desktop"
       }
+    },
+    "windows": {
+      "signCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File ../../../packaging/windows/sign.ps1 %1"
     }
   }
 }

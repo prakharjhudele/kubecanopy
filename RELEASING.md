@@ -86,8 +86,9 @@ If the repository moves, update `REPO` in `site/app.js` and the links in
 
 ## Optional signing
 
-Builds are unsigned unless you configure signing. Unsigned macOS builds trigger
-Gatekeeper warnings and unsigned Windows installers can trigger SmartScreen.
+Code signing is optional in the workflow. Without credentials, macOS Gatekeeper
+and Windows SmartScreen may warn. No certificate is bundled in this repository;
+signing cannot be enabled without a real Apple/Windows certificate.
 
 - **macOS signing / notarization** — add the Tauri/Apple secrets
   `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and
@@ -97,9 +98,22 @@ Gatekeeper warnings and unsigned Windows installers can trigger SmartScreen.
   notarization. Without those secrets the macOS legs stay unsigned and still
   produce DMGs. Touch ID vault gating is part of the srelens React UI and is not
   used by the Freelens renderer, so no provisioning profile is needed.
-- **Windows code signing** — configure your certificate or Azure Trusted
-  Signing in `bundle.windows` / a signing step of your own; no certificate is
-  bundled in this repository.
+- **Windows Authenticode signing** — add a base64-encoded PFX as
+  `WINDOWS_CERTIFICATE` and its password as `WINDOWS_CERTIFICATE_PASSWORD`.
+  The release workflow decodes the PFX to a temporary file; Tauri's
+  `bundle.windows.signCommand` invokes `packaging/windows/sign.ps1` for the
+  app and installer binaries, and the workflow re-signs/verifies the MSI and
+  NSIS installers. Set `WINDOWS_TIMESTAMP_URL` only if your CA requires a
+  specific RFC 3161 timestamp server (default:
+  `http://timestamp.digicert.com`). Without the certificate the workflow
+  reports that the files are unsigned and continues. SmartScreen reputation
+  still builds over time even with an OV/EV certificate.
+  Encode a PFX without printing its bytes:
+
+  ```powershell
+  [Convert]::ToBase64String([IO.File]::ReadAllBytes("codesign.pfx"))
+  ```
+- **Updater signing** — not used. In-app auto-update is disabled in this fork
 - **Updater signing** — not used. In-app auto-update is disabled in this fork
   build; `update_check` and `update_install` return a clear "disabled" error.
   If you later enable it, add `tauri-plugin-updater`, your own public key and
