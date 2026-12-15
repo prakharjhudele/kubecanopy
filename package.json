@@ -2,7 +2,7 @@
   "packageManager": "pnpm@11.24.0",
   "name": "srelens-tauri",
   "private": true,
-  "homepage": "https://github.com/prakharjhudele/kubecanopy",
+  "homepage": "https://prakharjhudele.github.io/kubecanopy/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/prakharjhudele/kubecanopy.git"

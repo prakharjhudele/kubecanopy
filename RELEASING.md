@@ -14,16 +14,17 @@ repositories, AUR keys, updater keys or Apple team identifiers are used.
 | Deep-link scheme | `kubecanopy://` | `tauri.conf.json`, `linux/kubecanopy.desktop`, `deep_link.rs` docs |
 | Icons | KubeCanopy canopy mark | `apps/desktop/src-tauri/icons/` (source: `icons/icon.svg`), `docs/assets/kubecanopy.svg` |
 | Publisher / copyright | KubeCanopy contributors + upstream notices | `tauri.conf.json` `bundle.publisher` / `bundle.copyright`, `NOTICE.md` |
-| Homepage / repository | `https://github.com/prakharjhudele/kubecanopy` | `tauri.conf.json` `bundle.homepage`, root and renderer `package.json`, `apps/desktop/src-tauri/Cargo.toml` |
+| Homepage / repository | `https://prakharjhudele.github.io/kubecanopy/` / `https://github.com/prakharjhudele/kubecanopy` | `tauri.conf.json` `bundle.homepage`, root and renderer `package.json` `homepage`, `apps/desktop/src-tauri/Cargo.toml` |
 | Updater | **Disabled** (no plugin, no endpoints) | `tauri.conf.json`, `lib.rs`, `updater.rs`, `Cargo.toml` |
 | Licences | MIT (upstream notices kept) | `LICENSE`, `freelens-ui/LICENSE`, `LICENSES/`, `NOTICE.md`; bundled as app resources |
 
 If you rename the product or use your own GitHub org/domain, update the
 identifier everywhere in the table (search for `io.github.kubecanopy.desktop`
-and `KubeCanopy`). Package metadata points at
-`https://github.com/prakharjhudele/kubecanopy`; if the repository moves, update
-`bundle.homepage` in `tauri.conf.json`, the `homepage` / `repository` fields in
-the root and renderer `package.json`, and the desktop crate's Cargo metadata.
+and `KubeCanopy`). Package `homepage` metadata points at the download page,
+`https://prakharjhudele.github.io/kubecanopy/`, while `repository` metadata
+points at the GitHub repository. If either moves, update `bundle.homepage` in
+`tauri.conf.json`, the `homepage` / `repository` fields in the root and renderer
+`package.json`, and the desktop crate's Cargo metadata.
 
 ## Cutting a release
 
@@ -67,18 +68,18 @@ publish job only). Forked repositories use their own token and releases.
 
 ## Download page
 
-The static page in [`site/`](../site/) is deployed by
-[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) to
-`https://prakharjhudele.github.io/kubecanopy/`. It reads the latest GitHub
-Release at runtime and points the macOS, Windows and Linux buttons at that
-release's DMG, EXE/MSI, AppImage, deb and rpm assets. Without a published
-release the buttons fall back to the repository's Releases page.
+The static page in [`site/`](../site/) is live at
+`https://prakharjhudele.github.io/kubecanopy/` and deployed by
+[`.github/workflows/pages.yml`](../.github/workflows/pages.yml). It reads the
+latest GitHub Release at runtime and points the macOS, Windows and Linux
+buttons at that release's DMG, EXE/MSI, AppImage, deb and rpm assets. Without a
+published release the buttons fall back to the repository's Releases page.
 
-Enable it under **Settings → Pages → Build and deployment → GitHub Actions**.
-GitHub Pages is available for public repositories on GitHub Free; private
-repositories need GitHub Pro/Team (or the repository must be made public).
-The workflow's `configure-pages` step also requests enablement, but the
-plan must allow Pages for this repository.
+Pages is enabled with **Settings → Pages → Build and deployment → GitHub
+Actions**. GitHub Pages is available for public repositories on GitHub Free;
+if this repository is made private again, Pages needs GitHub Pro/Team or the
+site will stop deploying. The workflow's `configure-pages` step also requests
+enablement.
 
 If the repository moves, update `REPO` in `site/app.js` and the links in
 `site/index.html`.

@@ -16,6 +16,7 @@ real Freelens UI, not a look-alike.
 
 The same backend still powers the `srectl` terminal UI and the MCP server.
 
+[**Download KubeCanopy**](https://prakharjhudele.github.io/kubecanopy/) ·
 [Architecture and bridge details](docs/FORK.md) ·
 [Releasing](RELEASING.md) ·
 [Upstream attribution](NOTICE.md)
@@ -88,10 +89,10 @@ pnpm tauri dev                   # Tauri host + Freelens renderer dev server
 pnpm tauri build                 # installers for the current platform
 ```
 
-Release builds are produced by
-[`.github/workflows/release.yml`](.github/workflows/release.yml) for macOS
-(Apple Silicon and Intel), Windows x64 and Linux x64. In-app auto-update is
-disabled in this fork; install new releases from the GitHub Releases page.
+Download installers from the [KubeCanopy download page](https://prakharjhudele.github.io/kubecanopy/)
+for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. Release builds
+are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml).
+In-app auto-update is disabled in this fork; install new releases manually.
 
 ## Backend: srectl and MCP
 
