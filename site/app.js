@@ -59,6 +59,18 @@ function showRelease(release) {
   state.append(" · ", notes);
 }
 
+function showNoRelease() {
+  if (!state) return;
+  state.textContent = "No release published yet. ";
+  const source = document.createElement("a");
+  source.href = `https://github.com/${REPO}#run-from-source`;
+  source.textContent = "Build from source";
+  const watch = document.createElement("a");
+  watch.href = `https://github.com/${REPO}`;
+  watch.textContent = "watch the repository";
+  state.append(source, " or ", watch, ".");
+}
+
 function showFallback() {
   if (!state) return;
   state.textContent = "Downloads are published on GitHub Releases. ";
@@ -75,6 +87,10 @@ async function loadRelease() {
         Accept: "application/vnd.github+json",
       },
     });
+    if (response.status === 404) {
+      showNoRelease();
+      return;
+    }
     if (!response.ok) {
       throw new Error(`GitHub returned ${response.status}`);
     }
