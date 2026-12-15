@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>KubeCanopy — Kubernetes with the Freelens look and feel</title>
+    <meta
+      name="description"
+      content="KubeCanopy is a Kubernetes IDE with the Freelens UI on a low-footprint srelens Rust/Tauri backend. Download for macOS, Windows and Linux."
+    />
+    <meta name="theme-color" content="#061815" />
+    <meta property="og:title" content="KubeCanopy — Kubernetes with the Freelens look and feel" />
+    <meta
+      property="og:description"
+      content="The Freelens UI you know, on a low-footprint srelens Rust/Tauri backend. Download for macOS, Windows and Linux."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="assets/app-pod-detail.webp" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#downloads">Skip to downloads</a>
+
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="./" aria-label="KubeCanopy home">
+          <img src="assets/kubecanopy.svg" alt="" width="34" height="34" />
+          <span>KubeCanopy</span>
+        </a>
+        <nav aria-label="Primary">
+          <a href="https://github.com/prakharjhudele/kubecanopy">GitHub</a>
+          <a href="https://github.com/prakharjhudele/kubecanopy/blob/main/docs/FORK.md">Docs</a>
+          <a href="https://github.com/prakharjhudele/kubecanopy/releases">Releases</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <p class="eyebrow">Kubernetes IDE · Rust/Tauri backend</p>
+        <h1>The Freelens experience.<br /><span>Your Kubernetes clusters.</span></h1>
+        <p class="lede">
+          KubeCanopy gives you the Freelens UI you know — catalog, resource tables,
+          detail drawers, YAML, logs, terminals, metrics and Helm — on a low-footprint
+          srelens Rust/Tauri backend.
+        </p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#downloads">Download KubeCanopy</a>
+          <a class="button button-ghost" href="https://github.com/prakharjhudele/kubecanopy">View on GitHub</a>
+        </div>
+      </section>
+
+      <section class="showcase" aria-label="KubeCanopy application screenshot">
+        <div class="window">
+          <img
+            src="assets/app-pod-detail.webp"
+            alt="KubeCanopy desktop app showing a pod list and a pod detail drawer with a CPU usage chart"
+            width="1440"
+            height="900"
+            loading="eager"
+          />
+        </div>
+      </section>
+
+      <section id="downloads" class="downloads" aria-labelledby="downloads-title">
+        <div class="section-heading">
+          <p class="eyebrow">Download</p>
+          <h2 id="downloads-title">Get KubeCanopy</h2>
+          <p id="release-state" class="release-state" aria-live="polite">Checking the latest release…</p>
+        </div>
+
+        <div class="download-grid">
+          <details class="download-card" data-platform="macos">
+            <summary>
+              <span class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" role="img">
+                  <path
+                    fill="currentColor"
+                    d="M16.7 12.9c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.6-1.3-.1-2.5.8-3.1.8-.6 0-1.6-.8-2.7-.8-1.4 0-2.7.8-3.4 2.1-1.5 2.6-.4 6.5 1.1 8.6.7 1 1.5 2.1 2.6 2.1 1 0 1.4-.7 2.6-.7 1.2 0 1.5.7 2.6.7 1.1 0 1.8-1 2.5-2 .8-1.2 1.1-2.3 1.1-2.4-.1 0-2.9-1.1-2.9-4.3zM14.7 6.6c.6-.7 1-1.7.9-2.6-.9 0-2 .6-2.6 1.3-.6.6-1.1 1.6-.9 2.5 1 .1 2-.5 2.6-1.2z"
+                  />
+                </svg>
+              </span>
+              <span class="platform-copy">
+                <strong>Download for macOS</strong>
+                <small>Apple Silicon &amp; Intel</small>
+              </span>
+              <span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="download-menu">
+              <a data-asset="macos-arm64" href="https://github.com/prakharjhudele/kubecanopy/releases">
+                Apple Silicon <span>.dmg · arm64</span>
+              </a>
+              <a data-asset="macos-x64" href="https://github.com/prakharjhudele/kubecanopy/releases">
+                Intel <span>.dmg · x64</span>
+              </a>
+            </div>
+          </details>
+
+          <details class="download-card" data-platform="windows">
+            <summary>
+              <span class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" role="img">
+                  <path
+                    fill="currentColor"
+                    d="M3 5.6l7.4-1v7.3H3V5.6zm8.4-1.1L21 3v8.9h-9.6V4.5zM3 12.9h7.4v7.3L3 19.1v-6.2zm8.4 0H21V21l-9.6-1.3v-6.8z"
+                  />
+                </svg>
+              </span>
+              <span class="platform-copy">
+                <strong>Download for Windows</strong>
+                <small>Windows 10 &amp; 11 · x64</small>
+              </span>
+              <span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="download-menu">
+              <a data-asset="windows-exe" href="https://github.com/prakharjhudele/kubecanopy/releases">
+                Installer <span>.exe · NSIS</span>
+              </a>
+              <a data-asset="windows-msi" href="https://github.com/prakharjhudele/kubecanopy/releases">
+                MSI package <span>.msi · x64</span>
+              </a>
+            </div>
+          </details>
+
+          <details class="download-card" data-platform="linux">
+            <summary>
+              <span class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" role="img">
+                  <path
+                    fill="currentColor"
+                    d="M12 2c-1.8 0-3 1.4-3 3.2 0 1.1.3 1.8.3 2.7 0 .9-.7 1.6-.7 2.7 0 .8.4 1.5.4 2.2 0 .8-.4 1.3-.4 2.1 0 1.8 1.5 4.1 3.4 4.1s3.4-2.3 3.4-4.1c0-.8-.4-1.3-.4-2.1 0-.7.4-1.4.4-2.2 0-1.1-.7-1.8-.7-2.7 0-.9.3-1.6.3-2.7C15 3.4 13.8 2 12 2zm-1.4 3.1c.3 0 .5.3.5.7s-.2.7-.5.7-.5-.3-.5-.7.2-.7.5-.7zm2.8 0c.3 0 .5.3.5.7s-.2.7-.5.7-.5-.3-.5-.7.2-.7.5-.7zM9.7 12.3c-.7.1-1.3.8-1.3 1.6 0 .9.7 1.6 1.6 1.6.2 0 .4 0 .6-.1-.2-.4-.3-.9-.3-1.4 0-.6.1-1.1.3-1.6-.3-.1-.6-.2-.9-.1zm4.6 0c-.3-.1-.6 0-.9.1.2.5.3 1 .3 1.6 0 .5-.1 1-.3 1.4.2.1.4.1.6.1.9 0 1.6-.7 1.6-1.6 0-.8-.6-1.5-1.3-1.6zM12 17.5c-.7 0-1.4.2-1.9.5.5.5 1.1.8 1.9.8s1.4-.3 1.9-.8c-.5-.3-1.2-.5-1.9-.5z"
+                  />
+                </svg>
+              </span>
+              <span class="platform-copy">
+                <strong>Download for Linux</strong>
+                <small>AppImage · deb · rpm</small>
+              </span>
+              <span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="download-menu">
+              <a data-asset="linux-appimage" href="https://github.com/prakharjhudele/kubecanopy/releases">
+                AppImage <span>.AppImage · x64</span>
+              </a>
+              <a data-asset="linux-deb" href="https://github.com/prakharjhudele/kubecanopy/releases">
+                Debian / Ubuntu <span>.deb · amd64</span>
+              </a>
+              <a data-asset="linux-rpm" href="https://github.com/prakharjhudele/kubecanopy/releases">
+                Fedora / RHEL <span>.rpm · x86_64</span>
+              </a>
+            </div>
+          </details>
+        </div>
+
+        <p class="small-print">
+          Release assets include <code>SHA256SUMS.txt</code>. Builds are unsigned until
+          signing secrets are configured, so macOS Gatekeeper and Windows SmartScreen
+          may warn. <a href="https://github.com/prakharjhudele/kubecanopy/releases">All releases</a>
+        </p>
+      </section>
+
+      <section class="features" aria-label="Why KubeCanopy">
+        <article>
+          <h3>The Freelens UX</h3>
+          <p>
+            The real Freelens renderer — welcome screen, catalog, cluster sidebar,
+            resource tables, detail drawers and Helm workflows — not a look-alike.
+          </p>
+        </article>
+        <article>
+          <h3>Small Rust core</h3>
+          <p>
+            The srelens Rust/Tauri backend keeps cluster credentials in the host and
+            exposes mutations through audited capabilities, never a raw write proxy.
+          </p>
+        </article>
+        <article>
+          <h3>Built for real clusters</h3>
+          <p>
+            Live list/watch tables, logs, pod shells, port-forward, Prometheus metrics
+            and Helm releases against your kubeconfig contexts.
+          </p>
+        </article>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        © 2026 KubeCanopy contributors. Freelens UI © Freelens Authors; srelens backend
+        © srelens contributors. MIT licensed.
+      </p>
+      <nav aria-label="Footer">
+        <a href="https://github.com/prakharjhudele/kubecanopy/blob/main/NOTICE.md">Notice</a>
+        <a href="https://github.com/prakharjhudele/kubecanopy/blob/main/LICENSE">License</a>
+        <a href="https://github.com/prakharjhudele/kubecanopy/issues">Issues</a>
+      </nav>
+    </footer>
+
+    <script src="app.js"></script>
+  </body>
+</html>
