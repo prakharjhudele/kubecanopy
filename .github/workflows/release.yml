@@ -28,6 +28,12 @@ permissions:
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # Keep release builds lean on 14 GB hosted runners.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: "off"
 
 jobs:
   build:
@@ -66,6 +72,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: ./.github/actions/free-disk-space
+
       # No explicit version: pnpm/action-setup reads packageManager from the
       # root package.json. pnpm switches to freelens-ui's packageManager when
       # installing that workspace.
@@ -85,6 +93,8 @@ jobs:
         with:
           workspaces: ". -> target"
           key: ${{ matrix.label }}
+          # Tauri target/ trees are huge; keep the runner disk for the build.
+          cache-targets: false
 
       - name: Install root dependencies (Tauri CLI, workspace tooling)
         run: pnpm install --frozen-lockfile

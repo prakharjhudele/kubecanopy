@@ -254,6 +254,10 @@ way without per-kind code.
 - **User-facing error reporting for unbridged channels**: unknown channels log
   once (`[bridge] no handler for …`) and reject; they show up in Freelens's
   error notifications or console.
+- **WebDriver smoke suite**: the inherited smoke test drives the srelens React
+  UI (vault passphrase, srelens navigation labels), so it is skipped in
+  `.github/workflows/ci.yml` until a Freelens-UI smoke suite replaces it. The
+  `frontend` CI job builds, typechecks and tests the Freelens renderer.
 
 ## Fork identity, releases and licences
 

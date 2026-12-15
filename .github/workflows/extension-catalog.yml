@@ -49,11 +49,16 @@ jobs:
   live-catalog:
     name: live catalog and signatures
     runs-on: ubuntu-22.04
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Reads the repository and the public catalog; pushes nothing.
           persist-credentials: false
+      - uses: ./.github/actions/free-disk-space
       # Pinned by SHA, so `toolchain` has to be explicit: this action reads the
       # ref it was called by to decide which toolchain to install, and a SHA
       # names no channel.
