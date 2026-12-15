@@ -1,4 +1,11 @@
-# Installing srelens
+# Installing KubeCanopy
+
+> **KubeCanopy fork note.** The upstream srelens instructions below are kept for
+> reference, but do not use srelens's release page or updater. KubeCanopy
+> installers are published on this repository's GitHub Releases page by
+> [`.github/workflows/release.yml`](../.github/workflows/release.yml). In-app
+> auto-update is disabled in this fork; install a newer release manually.
+> Asset names use the product name `KubeCanopy`.
 
 Signed builds are published on the
 [latest release](https://github.com/srelens/srelens/releases/latest) for macOS,

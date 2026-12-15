@@ -1,9 +1,11 @@
-# srelens-freelens: Freelens UI on the srelens backend
+# KubeCanopy: Freelens UI on the srelens backend
 
 This repository is **KubeCanopy**, an independent fork of
 [srelens](https://github.com/srelens/srelens) whose desktop app serves the
 **Freelens** renderer UI while keeping srelens's low-footprint Rust/Tauri
-backend (`apps/desktop/src-tauri` + `crates/*`). The fork ships under its own
+backend (`apps/desktop/src-tauri` + `crates/*`). The desktop UI is therefore
+the real Freelens UI — its look, navigation and workflows — not the srelens
+React UI in `apps/desktop/src` and `packages/ui-next`. The fork ships under its own
 product name, binary (`kubecanopy`), bundle identifier
 (`io.github.kubecanopy.desktop`), deep-link scheme (`kubecanopy`) and icons;
 upstream attribution and MIT licence texts are in `NOTICE.md` and `LICENSES/`.
@@ -301,8 +303,9 @@ pnpm tauri dev                     # runs tauri dev; beforeDevCommand starts the
 
 The srelens root scripts and workspace remain in place; the srelens React UI
 in `apps/desktop/src` and `packages/ui-next` is still present but is no longer
-the Tauri app's frontend. The Tauri backend, capabilities, CLI (`srectl`) and
-MCP server are untouched by the fork apart from the bridge module.
+the Tauri app's frontend, so the app looks and behaves like Freelens rather
+than srelens. The Tauri backend, capabilities, CLI (`srectl`) and MCP server
+are untouched by the fork apart from the bridge module.
 
 ### Browser harness (no Tauri required)
 

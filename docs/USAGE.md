@@ -1,4 +1,10 @@
-# srelens User Guide
+# srelens User Guide (KubeCanopy fork)
+
+> **KubeCanopy fork note.** This guide is inherited from upstream srelens. The
+> KubeCanopy desktop app uses the Freelens renderer, so the desktop UI
+> screenshots, navigation and layout described below do not apply to it; see
+> [README](../README.md) and [FORK.md](FORK.md). The backend, `srectl` and MCP
+> sections still describe code shared with the fork.
 
 How to use srelens day to day — connecting to clusters, investigating
 resources, and taking action. For installation see the
