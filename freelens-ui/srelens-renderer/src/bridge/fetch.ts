@@ -7,11 +7,17 @@
 //   GET list/object  -> freelens_kube_get   (kube-rs Client::request, read-only)
 //   GET ?watch=...   -> freelens_kube_watch (kube-rs watcher, streamed as NDJSON)
 //   GET .../log      -> freelens_pod_logs (text) / freelens_kube_logs (follow stream)
+//   DELETE/POST/PUT/PATCH -> srelens capabilities (see mutations.ts)
 //
-// Everything else passes through to the browser's fetch (external HTTPS).
+// Requests on /api/... on the same proxy origin are answered by proxy-api.ts
+// (port-forward, metrics, Helm). Everything else passes through to the browser's
+// fetch (external HTTPS).
 
 import { invokeCapability } from "./backend";
 import { backendContext, contextForClusterId, type ContextDto } from "./contexts";
+import { kubeMutationRequest } from "./mutations";
+import { proxyApiRequest } from "./proxy-api";
+import { errorText, jsonResponse, statusFailure } from "./responses";
 import { invokeCommand, openStream } from "./transport";
 
 interface BridgeFetchInit {
@@ -36,40 +42,19 @@ export interface KubeProxyTarget {
   apiPath: string;
 }
 
-export function parseKubeProxyUrl(url: URL): KubeProxyTarget | undefined {
+export function clusterIdFromProxyHost(url: URL): string | undefined {
   const host = url.hostname.toLowerCase();
   if (!host.endsWith(PROXY_SUFFIX)) return undefined;
-  if (!url.pathname.startsWith("/api-kube/")) return undefined;
   const clusterId = host.slice(0, -PROXY_SUFFIX.length).replace(/\.renderer$/, "");
   if (!clusterId || clusterId.includes(".")) return undefined;
+  return clusterId;
+}
+
+export function parseKubeProxyUrl(url: URL): KubeProxyTarget | undefined {
+  const clusterId = clusterIdFromProxyHost(url);
+  if (!clusterId) return undefined;
+  if (!url.pathname.startsWith("/api-kube/")) return undefined;
   return { clusterId, apiPath: url.pathname.slice("/api-kube".length) + url.search };
-}
-
-function jsonResponse(status: number, body: unknown): Response {
-  // 204/205/304 responses must not carry a body.
-  const nullBody = status === 204 || status === 205 || status === 304;
-  return new Response(nullBody ? null : JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-}
-
-function statusFailure(status: number, message: string, reason = "BridgeError"): Response {
-  return jsonResponse(status, {
-    kind: "Status",
-    apiVersion: "v1",
-    metadata: {},
-    status: "Failure",
-    message,
-    reason,
-    code: status,
-  });
-}
-
-function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return JSON.stringify(error);
 }
 
 interface PodLogsTarget {
@@ -249,18 +234,17 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
 
 async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetchInit): Promise<Response> {
   const method = (init?.method ?? "GET").toUpperCase();
-
-  if (method !== "GET") {
-    // Writes go through srelens capabilities (audited, confirmation-gated),
-    // never through a raw proxy. They are bridged feature by feature.
-    return statusFailure(501, "srelens-freelens: " + method + " " + url.pathname + " is not bridged yet");
-  }
-
   debugLog(method, url.pathname + url.search);
 
   const ctx = await contextForClusterId(target.clusterId);
   if (!ctx) {
     return statusFailure(404, "Unknown cluster: " + target.clusterId);
+  }
+
+  if (method !== "GET") {
+    // Writes go through srelens capabilities (audited, confirmation-gated),
+    // never through a raw proxy. See mutations.ts for the supported routes.
+    return kubeMutationRequest(ctx, url, init);
   }
 
   // url.pathname still carries the /api-kube prefix; the Kubernetes path starts after it.
@@ -301,8 +285,14 @@ export async function forkFetch(input: string | URL, init?: BridgeFetchInit): Pr
     return kubeRequest(target, url, init);
   }
 
-  if (url.hostname.endsWith(PROXY_SUFFIX)) {
-    // Other freelens-proxy routes (/api/...) are not bridged yet.
+  const proxyClusterId = clusterIdFromProxyHost(url);
+  if (proxyClusterId) {
+    if (url.pathname.startsWith("/api/")) {
+      const ctx = await contextForClusterId(proxyClusterId);
+      if (!ctx) return statusFailure(404, "Unknown cluster: " + proxyClusterId);
+      debugLog((init?.method ?? "GET").toUpperCase(), url.pathname + url.search);
+      return proxyApiRequest(proxyClusterId, ctx, url, init);
+    }
     console.warn("[bridge] unbridged proxy request", url.href);
     return statusFailure(501, "srelens-freelens: " + url.pathname + " is not bridged yet");
   }

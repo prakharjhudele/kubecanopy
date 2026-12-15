@@ -5,8 +5,9 @@ desktop app serves the **Freelens** renderer UI while keeping srelens's
 low-footprint Rust/Tauri backend (`apps/desktop/src-tauri` + `crates/*`).
 
 - `crates/`, `apps/desktop/src-tauri`: srelens's Rust core and Tauri host.
-  The only fork addition here is `freelens_bridge.rs` (read-only Kube API
-  bridge commands) registered in `lib.rs`.
+  The fork additions here are `freelens_bridge.rs` (Kube API, Prometheus and
+  Helm bridge commands) registered in `lib.rs`, and the extra frontend
+  dependencies in the desktop crate's `Cargo.toml`.
 - `freelens-ui/`: the vendored Freelens monorepo (its own pnpm workspace,
   lockfile and catalog). The Electron main process is **not** used.
 - `freelens-ui/srelens-renderer/`: fork-owned Vite app that builds the
@@ -28,13 +29,15 @@ the layer underneath it, which in Freelens is Electron's main process plus
 | --- | --- |
 | `electron` module in the renderer | `src/shims/electron.ts` (Vite alias): `ipcRenderer` is the bridge IPC; `shell`/`webFrame`/`clipboard` are browser shims; main-only exports are `undefined` |
 | Node builtins in the renderer (`assert`, `url`, `events`, `buffer`, `querystring`, `os`, `tls`) and a `process`/`Buffer` global | `src/polyfills.ts` and `src/shims/*.ts`, aliased in `vite.config.ts` |
-| `ipcRenderer.invoke/send/on` channels handled by main-process features | `src/bridge/handlers.ts`: the "main-process shim", implemented in TypeScript on top of srelens capabilities (`invoke("invoke_capability", …)`), Tauri commands and `localStorage` |
-| `fetch` to `https://<clusterId>.renderer.freelens.app/api-kube/…` routed by `freelens-proxy` to the cluster | `src/bridge/fetch.ts` overrides `fetchImplementationInjectionToken` and forwards the parsed Kubernetes API path to Rust commands in `apps/desktop/src-tauri/src/freelens_bridge.rs` |
+| `ipcRenderer.invoke/send/on` channels handled by main-process features | `src/bridge/handlers.ts` and `src/bridge/helm-ipc.ts`: the "main-process shim", implemented in TypeScript on top of srelens capabilities (`invoke("invoke_capability", …)`), Tauri commands and `localStorage` |
+| `fetch` to `https://<clusterId>.renderer.freelens.app/api-kube/…` routed by `freelens-proxy` to the cluster | `src/bridge/fetch.ts`: GETs go to Rust bridge commands; writes go to srelens capabilities (`src/bridge/mutations.ts`) |
+| `fetch` to `https://<clusterId>.renderer.freelens.app/api/…` (old freelens-proxy main routes) | `src/bridge/proxy-api.ts`: port-forward, metrics and Helm routes over srelens commands/capabilities and the local `helm` CLI |
 | Cluster frames served from `<clusterId>.renderer.freelens.app` (a separate Electron frame with nodeIntegration) | Same-origin iframe `/cluster-frame.html?clusterId=…`; the iframe has no Tauri IPC, so `src/bridge/transport.ts` relays its `invoke`/stream requests through `window.postMessage` to the root frame |
 | `clusterId` from kubeconfig-derived cluster store | Deterministic hostname-safe id derived from srelens's context key: `ctx` + 16 hex chars (`src/bridge/cluster-id.ts`) |
-| `freelens-proxy` certificate, custom proxy origins | DI overrides in `src/bridge/register.ts` (`hostedClusterId`, `apiBaseServerAddress`, `clusterApiAddress`, `fetchImplementationInjectionToken`) |
+| WebSocket shell terminal (`TerminalApi` → `/api?shellToken=…`) | `src/bridge/terminal.ts`: `BridgeTerminalApi` runs `start_pod_exec`/`start_terminal` sessions and feeds their Channel frames into Freelens's `TerminalApi` event protocol |
+| `freelens-proxy` certificate, custom proxy origins | DI overrides in `src/bridge/register.ts` (`hostedClusterId`, `apiBaseServerAddress`, `clusterApiAddress`, `fetchImplementationInjectionToken`, `createTerminalApiInjectable`, `createStandaloneTerminalApiInjectable`) |
 
-### Main-process shim handlers (`src/bridge/handlers.ts`)
+### Main-process shim handlers
 
 - **Clusters / persistent storage**: `core-persistent-storage-state` for
   `lens-cluster-store` is derived from srelens's `k8s.listContexts`; other
@@ -48,6 +51,11 @@ the layer underneath it, which in Freelens is Electron's main process plus
   broadcasts `cluster-state-sync` (state is persisted in `localStorage` so
   cluster iframes see it through `initial-cluster-state-sync`);
   `deactivate-cluster` disconnects.
+- **Helm**: `list-helm-releases` / `get-helm-release` map to
+  `k8s.listHelmReleases` / `k8s.getHelmRelease` (release Secrets, no helm
+  binary needed); repository preference channels list/remove local Helm
+  repositories through bridge commands and add repositories through the
+  `k8s.helmRepoAdd` capability.
 - **App basics**: `app-paths`, `user-directory-paths`, theme channels
   (`initial-imported-themes`, `initial-system-theme-type`), extension loader
   state (no extensions installed yet), window actions (no-ops), and benign
@@ -55,22 +63,97 @@ the layer underneath it, which in Freelens is Electron's main process plus
 
 ### Kube API bridge (Rust, `apps/desktop/src-tauri/src/freelens_bridge.rs`)
 
-All commands use srelens's shared `ClientCache` (the same kubeconfig
-credentials, exec plugins and OIDC handling every capability uses) and only
-ever issue **read-only** requests:
+All cluster commands use srelens's shared `ClientCache` (the same kubeconfig
+credentials, exec plugins and OIDC handling every capability uses).
 
 | Tauri command | Purpose | Renderer mapping |
 | --- | --- | --- |
-| `freelens_kube_get` | `GET` any `/api/…` or `/apis/…` path (list or single object); non-2xx answers come back as `{status, body}` Kubernetes `Status` objects | Any non-watch, non-log `/api-kube` request |
+| `freelens_kube_get` | `GET` any `/api/…` or `/apis/…` path (list or single object); non-2xx answers come back as `{status, body}` Kubernetes `Status` objects | Any non-watch, non-log `/api-kube` GET, including `…/scale` |
 | `freelens_kube_watch` / `freelens_kube_watch_stop` | Generic kube-rs `watcher` over the parsed API path (label/field selectors supported); frames `{type: ADDED\|MODIFIED\|DELETED, object}`, `ERROR` ends the stream so Freelens reconnects | `?watch=true` requests, streamed as NDJSON into a `ReadableStream` |
 | `freelens_pod_logs` | One-shot pod log read (`container`, `previous`, `timestamps`, `tailLines`, `sinceSeconds`, `sinceTime`) | Non-follow `…/pods/<pod>/log` requests |
 | `freelens_kube_logs` / `freelens_kube_logs_stop` | Follow-mode pod log stream (`{kind: chunk\|end\|error}` frames) | `…/pods/<pod>/log?follow=true` |
+| `freelens_prometheus_range` | Prometheus `query_range` through the Kubernetes API server's Service proxy (`/api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/api/v1/query_range`), returning Prometheus's own JSON | `POST /api/metrics` queries after `k8s.prometheusDiscover` picks a backend |
+| `freelens_helm_repo_list` | `helm repo list -o json` | `get-helm-active-list-repositories` IPC channel (Preferences → Helm) |
+| `freelens_helm_repo_charts` | `helm search repo --versions -o json`, grouped into Freelens's `{repo: {chart: [rawChart, …]}}` shape | `GET /api/v2/charts` and `…/versions` |
+| `freelens_helm_show` | `helm show values\|readme <repo>/<chart> [--version <v>]` | `GET /api/v2/charts/:repo/:chart/values\|readme` |
+| `freelens_helm_repo_remove` | `helm repo remove <name>` | `remove-helm-repository-channel` IPC channel |
 
-Writes (`POST`/`PUT`/`PATCH`/`DELETE`) are **not** proxied: the fetch bridge
-answers them with HTTP 501. Mutating actions are meant to go through srelens
-capabilities (`k8s.applyManifest`, `k8s.deleteResource`, `k8s.scale`,
-`k8s.rolloutRestart`, …) so they stay audited and confirmation-gated, and be
-wired feature by feature in the bridge.
+### Mutations: through srelens capabilities, never a raw write proxy
+
+Freelens's KubeApi writes are parsed by `src/bridge/mutations.ts` and mapped
+onto registered srelens capabilities. `invoke_capability` records mutating
+calls in srelens's audit trail; Freelens's own confirm/scale/edit dialogs are
+the confirmation step in front of them. Capability failures are turned back
+into Kubernetes `Status` responses with best-effort HTTP status codes.
+
+| Freelens request | srelens capability | Notes |
+| --- | --- | --- |
+| `DELETE /api-kube/…/<resource>/<name>` | `k8s.deleteResource` | Kind/group/version/plural resolved from cached `k8s.listApiKinds` discovery; custom resources pass their GVK/plural |
+| `POST …/pods/<name>/eviction` | `k8s.evictPod` | Pod eviction (respects PodDisruptionBudgets) |
+| `PATCH …/<workload>/<name>/scale` | `k8s.scale` | Body `spec.replicas`; answers with an `autoscaling/v1` `Scale` object |
+| `PATCH …/<workload>/<name>` with Freelens's `kubectl.kubernetes.io/restartedAt` template annotation patch | `k8s.rolloutRestart` | Returns the refreshed workload object |
+| `PATCH /api/v1/nodes/<name>` with `{spec:{unschedulable}}` | `k8s.cordonNode` | Cordon / uncordon from the node menu |
+| `PUT` full object, or `POST` collection | `k8s.applyManifest` | Manifest serialized as YAML; field conflicts come back as HTTP 409 with the conflict message; the refreshed object is fetched for the response |
+| `PATCH` object with an RFC 6902 JSON Patch array (Freelens's YAML editor save) | `k8s.applyManifest` | The bridge fetches the live object, applies the JSON Patch locally, then server-side-applies the resulting complete manifest |
+
+Other partial patches (for example arbitrary label/finalizer merge patches),
+the Pod `/resize` subresource, and unimplemented routes answer HTTP 501 with
+an explicit message instead of being approximated.
+
+### `/api/*` proxy routes
+
+- **Port-forward** — `GET/POST/DELETE /api/pods/port-forward/<ns>/<kind>/<name>`
+  map to `list_forwards`, `start_port_forward` and `stop_port_forward`.
+  `kind` is normalized to `Pod` / `Service`; `port` is the remote port;
+  `forwardPort=0` asks for an ephemeral local port. Existing forwards are
+  found via `list_forwards` (and a per-frame map for forwards started this
+  session), so saved forwards reattach after a reload. srelens binds loopback
+  only, so Freelens's custom listen-address option is ignored.
+- **Metrics** — `GET /api/metrics/providers` reports one synthetic provider
+  (`srelens`, auto-detected). `POST /api/metrics` accepts a PromQL string, an
+  array of strings, or Freelens's `{metricName: opts}` map. Object queries are
+  turned into PromQL with Freelens's own Helm-style query builder
+  (`getHelmLikeQueryFor` from `@freelensapp/prometheus`, reused through the
+  `@freelens-prometheus` alias); the backend comes from
+  `k8s.prometheusDiscover` (first candidate, cached briefly) and each query
+  runs through `freelens_prometheus_range`. With no Prometheus discovered the
+  route answers `{}` like Freelens's own route; a partially failing query set
+  substitutes empty matrices and an all-failing set answers `{}`.
+- **Helm releases** — `POST /api/v2/releases`, `PUT/DELETE
+  /api/v2/releases/:namespace/:name`, `PUT …/rollback` map to
+  `k8s.helmInstall`, `k8s.helmUpgrade`, `k8s.helmUninstall` and
+  `k8s.helmRollback`. A missing release name on install gets a generated
+  DNS-safe name because the capability requires one. `GET …/values` and
+  `…/history` read `k8s.getHelmRelease` (`valuesYaml` /
+  `computedValuesYaml` and the revision history). `forceConflicts` and
+  server-side-apply toggles are not forwarded (the capability runs plain
+  `helm install/upgrade`).
+- **Helm charts** — `GET /api/v2/charts` and `…/versions` come from
+  `freelens_helm_repo_charts` (versions sorted newest-first in the bridge);
+  `…/values` and `…/readme` come from `freelens_helm_show`.
+  `helm search repo` does not provide a chart creation timestamp, so the raw
+  charts carry `1970-01-01T00:00:00Z` as `created` (Freelens's chart schema
+  requires a non-empty string).
+
+### Terminals (`src/bridge/terminal.ts`)
+
+`BridgeTerminalApi` subclasses Freelens's `TerminalApi` and replaces the
+WebSocket connection; the DI factories `createTerminalApiInjectable` and
+`createStandaloneTerminalApiInjectable` are overridden to build it.
+
+- **Pod Shell** (query `type=pod-exec`, namespace, pod, container, optional
+  `os=windows`) → `start_pod_exec` with `shell: "powershell"` for Windows
+  pods and `null` (srelens's interactive bash/sh fallback) otherwise. Channel
+  `exec:out:<channel>` / `exec:exit:<channel>` frames become
+  `TerminalApi` stdout/status/close events; stdin and resize go to
+  `exec_input` / `exec_resize`; closing or destroying the tab calls
+  `exec_close`.
+- **Local terminal** (cluster frame plain terminal tab, or the standalone
+  Terminal page) → `start_terminal` with the current context, and
+  `terminal_input` / `terminal_resize` / `terminal_close` for I/O.
+- **Not supported** — pod attach, debug-container, node shell and node-drain
+  tabs show a sticky error status in the terminal tab and do not open a
+  session.
 
 Vendored Freelens changes (kept minimal, marked `srelens-freelens fork`):
 
@@ -90,10 +173,10 @@ Other fork-touched files outside the renderer:
   Windows GNU toolchains too, where `tikv-jemalloc-sys` cannot build;
   behaviour on MSVC Windows and on Unix is unchanged.
 
-## What works (first milestone: vertical slice)
+## What works
 
 Verified in the browser harness (see below) with a mocked backend, and wired
-end-to-end to Rust commands for real clusters:
+end-to-end to Rust commands/capabilities for real clusters:
 
 1. **App shell**: Freelens welcome screen, top bar, hotbar, status bar.
 2. **Cluster list**: catalog page lists the kubeconfig contexts discovered by
@@ -105,26 +188,54 @@ end-to-end to Rust commands for real clusters:
 4. **Resource lists**: Pods, Deployments, Daemon Sets, Replica Sets, etc. use
    Freelens's `KubeApi` list + watch over the fetch bridge; counts, columns,
    ages and statuses are real cluster data.
-5. **Resource detail**: clicking a pod opens the Freelens detail drawer
-   (labels, status, node, IPs, conditions, containers, events, …); YAML and
-   logs views use the same bridged KubeApi.
+5. **Resource detail**: clicking a pod or deployment opens the Freelens detail
+   drawer (labels, status, node, IPs, conditions, containers, events, …); YAML
+   and logs views use the same bridged KubeApi.
 6. **Pod logs**: non-follow reads through `freelens_pod_logs`, follow streams
    through `freelens_kube_logs`.
+7. **Mutations**: deleting a pod, scaling a deployment, restarting a
+   deployment/statefulset/daemonset, cordoning a node, evicting a pod, and
+   saving edited YAML all call the matching srelens capability (see the table
+   above).
+8. **Pod shell and local terminal**: the Pod Shell menu opens a working xterm
+   session through `start_pod_exec`; the standalone/local terminal uses
+   `start_terminal`.
+9. **Port-forward**: forwarding a pod container port starts a srelens
+   port-forward, updates the Freelens port button, and stops it again.
+10. **Metrics**: pod/container/resource graphs query the discovered in-cluster
+    Prometheus through `k8s.prometheusDiscover` +
+    `freelens_prometheus_range` and the reused Freelens PromQL builders.
+11. **Helm releases**: Releases list, release detail (values, notes, resources,
+    history) and install/upgrade/rollback/uninstall routes.
+12. **Helm charts**: Charts list, chart detail (versions, README, default
+    values) and repository list/add/remove from Preferences, using the local
+    `helm` CLI where srelens has no capability.
 
-Because the bridge is generic over Kubernetes API paths, every read-only
+Because the read bridge is generic over Kubernetes API paths, every read-only
 Freelens list/detail/YAML screen using `KubeApi`/`KubeJsonApi` works the same
 way without per-kind code.
 
 ## Not bridged yet (roadmap)
 
-- **Mutations** (edit/apply, delete, scale, cordon/drain, rollout restart, …):
-  map to srelens capabilities with srelens's confirmation/audit model.
-- **`/api/*` proxy routes**: Prometheus/metrics panel, Helm chart repository
-  proxy, extension installs.
-- **Streaming tool windows**: pod exec terminal, attach, port-forward, local
-  terminal (srelens already has `start_pod_exec`, `start_port_forward`,
-  `start_terminal` Tauri commands / managers to map onto Freelens's
-  `/api-kube` upgrade routes and `/api` WebSocket protocol).
+- **Remaining mutations**: arbitrary partial merge/strategic patches, Pod
+  `/resize` subresource, Pod force-delete from the delete dialog (the delete
+  options are ignored; the capability uses default deletion), and any write
+  action without a capability mapping yet. Other partial patches answer 501.
+- **Remaining terminals**: pod attach, debug containers, node shells (debug
+  pods), node drain tabs. Only pod exec and local host terminals are bridged.
+- **Metrics configuration**: cluster Prometheus preferences (custom
+  service/URL, bearer token, prefix, GET/POST choice, provider kind) are not
+  read; the bridge always picks the first `k8s.prometheusDiscover` candidate.
+  The provider list is one synthetic entry.
+- **Helm details**: repository TLS/credential options are refused by the
+  `add-helm-repository-channel` handler (the capability only takes name/URL);
+  chart `created` timestamps are placeholders; `forceConflicts` /
+  server-side-apply flags are ignored; repositories are not automatically
+  `helm repo update`d when listed; chart search/install from a repository that
+  is not configured locally depends on the user's Helm setup.
+- **Other `/api/*` routes**: `/api/stack` (old resource applier),
+  `/api/kubeconfig/service-account/…`, extension installs and any route not
+  listed above answer 501.
 - **Extensions**: extension discovery/install/loading and the extension API
   host (currently the loader is told there are zero installed extensions).
 - **Cluster management**: add/paste kubeconfig, delete contexts, cluster
@@ -133,9 +244,6 @@ way without per-kind code.
 - **Preferences**: stores persist in `localStorage` only; wiring them to
   srelens settings/capabilities would make preferences shared across windows
   and with the backend.
-- **Helm**: Helm UI screens render; reads need `k8s.listHelmReleases` /
-  `k8s.getHelmRelease` mapped onto Helm API paths, writes onto
-  `k8s.helmInstall/Upgrade/Rollback/Uninstall`.
 - **Multi-window / tray / deep links / menus**: window actions are no-ops.
 - **User-facing error reporting for unbridged channels**: unknown channels log
   once (`[bridge] no handler for …`) and reject; they show up in Freelens's
@@ -144,8 +252,9 @@ way without per-kind code.
 ## Development
 
 Prerequisites: Node 24 or 26, the pnpm version in `freelens-ui/package.json`
-(pnpm switches to it automatically), and the Tauri/Rust prerequisites for the
-desktop host (stable Rust; on Windows MSVC or a GNU toolchain with MinGW).
+(pnpm switches to it automatically), the Tauri/Rust prerequisites for the
+desktop host (stable Rust; on Windows MSVC or a GNU toolchain with MinGW), and
+`helm` on `PATH` for chart browsing and release lifecycle capabilities.
 
 ```sh
 # 1. Frontend dependencies (vendored Freelens workspace + the fork renderer)
@@ -175,28 +284,50 @@ which is how the shell and cluster-frame flows are checked without a cluster.
 The harness lives outside the repository (a scratch Playwright script that
 serves `srelens-renderer/dist`, injects
 `globalThis.__SRELENS_BRIDGE_MOCK__ = { invoke, listen }`, and answers the
-prompted Tauri commands: `invoke_capability` for `k8s.listContexts` /
-`k8s.listApiKinds`, `freelens_kube_get` with Kubernetes list objects,
-optionally `freelens_kube_watch`). Set
+prompted Tauri commands: `invoke_capability` for capability calls such as
+`k8s.listContexts`, `k8s.listApiKinds`, `k8s.prometheusDiscover` and the
+mutation capabilities; `freelens_kube_get` / `freelens_kube_watch` with
+Kubernetes objects; `freelens_pod_logs`; `freelens_prometheus_range`;
+`freelens_helm_*`; and the forward/terminal commands). Set
 `globalThis.__SRELENS_BRIDGE_DEBUG__ = true` to log every bridged fetch
 request.
 
-Useful checks in the harness: welcome screen renders; Catalog lists the
-context; clicking it opens the cluster frame; Pods tab lists pods; clicking a
-pod opens its detail drawer.
+Flows checked in the harness: welcome screen renders; Catalog lists the
+context; clicking it opens the cluster frame; Pods and Deployments list;
+detail drawers render; pod/container metrics charts render from mocked
+Prometheus data; Pod Shell opens an xterm session, echoes typed input and
+records `exec_input`; port-forward starts and stops from the pod detail;
+Deployment scale/restart/edit-save and Pod delete record the matching
+capability calls; Helm Releases and Charts lists/details render from the
+bridged routes.
 
 ## Security notes
 
-- The bridge never exposes arbitrary file system, process or network access to
-  the renderer beyond what the bridge commands implement: `freelens_kube_get`
-  only accepts relative `/api/` or `/apis/` paths, refuses traversal/absolute
-  URLs, and is read-only. Cluster credentials stay in the Rust backend; the
-  WebView never sees tokens or kubeconfig contents (except what a cluster's
-  own API returns).
+- The read bridge never exposes arbitrary file system, process or network
+  access to the renderer beyond what the bridge commands implement:
+  `freelens_kube_get` only accepts relative `/api/` or `/apis/` paths,
+  refuses traversal/absolute URLs, and is read-only. Cluster credentials stay
+  in the Rust backend; the WebView never sees tokens or kubeconfig contents
+  (except what a cluster's own API returns).
+- Mutating cluster requests go through `invoke_capability`, which calls the
+  registry's `invoke_audited` path, so edits, deletes, scales, restarts,
+  evictions, cordons and Helm install/upgrade/rollback/uninstall are recorded
+  in srelens's audit trail. Confirmation is Freelens's renderer dialog; the
+  host-level consent gate is not in front of `invoke_capability` (the Tauri
+  bridge passes `"auto"` as the decision).
+- Pod exec and local terminals are interactive streams owned by the calling
+  window through srelens's `start_pod_exec` / `start_terminal` commands; a
+  local terminal is a shell on this machine (the same thing srelens's own
+  desktop terminal offers). Attach/debug/node/drain terminals stay disabled.
+- Local Helm commands (`freelens_helm_repo_list`, `freelens_helm_repo_charts`,
+  `freelens_helm_show`) are read-only invocations of the user's `helm`;
+  `freelens_helm_repo_remove` edits the user's local Helm repository config
+  and is not a cluster capability. Cluster Helm lifecycle operations still go
+  through capabilities.
 - srelens's ungated Secret redaction does not apply to the raw Kube API
   bridge: a Secret read through `freelens_kube_get` returns the API server's
   full object, exactly as Freelens displays it. Do not route untrusted callers
   (MCP/agents) through this command; it is the desktop UI's own cluster
-  connection. When writes and sensitive actions are bridged, route them
-  through srelens capabilities (`k8s.getSecret`, `k8s.applyManifest`, …) so
-  audit and consent gating apply.
+  connection. Do not un-redact ungated srelens capabilities to feed the
+  Freelens screens either; use the gated ones (`k8s.getSecret`, …) when
+  bridging Secret-specific reads.

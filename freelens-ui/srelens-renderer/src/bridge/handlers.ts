@@ -12,6 +12,7 @@ import {
   listContexts,
   type ContextDto,
 } from "./contexts";
+import { registerHelmBridgeHandlers } from "./helm-ipc";
 import { emitFromHost, handleMessage, handleMessagePrefix, handleRequest } from "./ipc";
 
 /* ------------------------------------------------------------------ */
@@ -241,6 +242,8 @@ let registered = false;
 export function registerBridgeHandlers(): void {
   if (registered) return;
   registered = true;
+
+  registerHelmBridgeHandlers();
 
   /* --- persistent storage (features/persistent-storage) --- */
 

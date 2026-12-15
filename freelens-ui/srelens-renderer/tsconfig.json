@@ -26,6 +26,9 @@
     "paths": {
       "@freelens-core/*": [
         "./../packages/core/src/*"
+      ],
+      "@freelens-prometheus/*": [
+        "./../packages/technical-features/prometheus/src/*"
       ]
     },
     "noUnusedLocals": false

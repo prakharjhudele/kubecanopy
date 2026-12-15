@@ -7,9 +7,11 @@
 //! the shared ClientCache (the same kubeconfig credentials every capability
 //! uses).
 //!
-//! Writes are deliberately not proxied here: mutations belong to srelens
-//! capabilities so they stay audited and confirmation-gated. The renderer
-//! bridge answers non-GET requests with "not bridged yet" (HTTP 501).
+//! Writes are deliberately not proxied here: the renderer bridge translates
+//! KubeApi mutations into srelens capabilities (src/bridge/mutations.ts) so
+//! they stay audited and confirmation-gated. This module also carries the
+//! read-only Prometheus range-query command and the local helm CLI helpers
+//! used by the renderer's /api/* proxy routes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -23,6 +25,7 @@ use kube::runtime::WatchStreamExt;
 use serde_json::{json, Value};
 use srelens_kube::client_cache::ClientCache;
 use srelens_kube::connect::request_timeout;
+use srelens_kube::helm_cli::run_helm_local;
 use srelens_kube::k8s_openapi::api::core::v1::Pod;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -479,6 +482,239 @@ pub fn freelens_kube_logs_stop(
     Ok(())
 }
 
+/// Percent-encode a query-string value (RFC 3986 unreserved characters pass
+/// through). Hand-rolled for the same reason as srelens' own helper: PromQL
+/// is full of braces, quotes and plus signs that form encoding would mangle.
+fn encode_query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() * 2);
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn valid_k8s_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The API server path that proxies a Prometheus range query to a Service.
+/// Mirrors srelens' instant-query path, adding the range query endpoint and
+/// its start/end/step parameters.
+fn prometheus_range_path(
+    namespace: &str,
+    service: &str,
+    port: u16,
+    query: &str,
+    start: &str,
+    end: &str,
+    step: &str,
+) -> Result<String, String> {
+    if !valid_k8s_segment(namespace) {
+        return Err(format!("invalid namespace: {namespace}"));
+    }
+    if !valid_k8s_segment(service) {
+        return Err(format!("invalid service name: {service}"));
+    }
+    if port == 0 {
+        return Err("invalid service port: 0".to_string());
+    }
+    if start.is_empty() || end.is_empty() || step.is_empty() {
+        return Err("start, end and step are required".to_string());
+    }
+    Ok(format!(
+        "/api/v1/namespaces/{namespace}/services/{service}:{port}/proxy/api/v1/query_range?query={}&start={}&end={}&step={}",
+        encode_query_value(query),
+        encode_query_value(start),
+        encode_query_value(end),
+        encode_query_value(step),
+    ))
+}
+
+/// Prometheus range query through the Kubernetes API server's Service proxy,
+/// answered with Prometheus' own JSON (matrix) response. The Service to ask is
+/// discovered with the `k8s.prometheusDiscover` capability on the renderer
+/// side; this command only carries the query over the shared ClientCache.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn freelens_prometheus_range(
+    context: String,
+    namespace: String,
+    service: String,
+    port: u16,
+    query: String,
+    start: String,
+    end: String,
+    step: String,
+    cache: State<'_, Arc<ClientCache>>,
+) -> Result<KubeResponse, String> {
+    let path = prometheus_range_path(&namespace, &service, port, &query, &start, &end, &step)?;
+    let client = cache.get(&context).await?;
+    let request = Request::get(&path)
+        .body(Vec::new())
+        .map_err(|e| format!("invalid metrics request path: {e}"))?;
+
+    match tokio::time::timeout(request_timeout(), client.request::<Value>(request)).await {
+        Ok(Ok(body)) => Ok(KubeResponse { status: 200, body }),
+        Ok(Err(error)) => kube_error_response(error),
+        Err(_) => Ok(failure(
+            504,
+            "the metrics backend did not answer in time",
+            "Timeout",
+        )),
+    }
+}
+
+fn reject_flag_like(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{label} must not be empty"));
+    }
+    if value.starts_with('-') {
+        return Err(format!(
+            "invalid {label} '{value}': must not start with '-'"
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct HelmSearchEntry {
+    name: String,
+    version: String,
+    #[serde(default)]
+    app_version: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// Group `helm search repo --versions -o json` entries into Freelens' chart
+/// cache shape: `{ repo: { chart: [rawChart, ...] } }`.
+fn group_helm_search(output: &str) -> Result<Value, String> {
+    let trimmed = output.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(json!({}));
+    }
+    let entries: Vec<HelmSearchEntry> = serde_json::from_str(trimmed)
+        .map_err(|e| format!("helm search returned invalid JSON: {e}"))?;
+    let mut grouped: serde_json::Map<String, Value> = serde_json::Map::new();
+    for entry in entries {
+        let Some((repo, chart)) = entry.name.split_once('/') else {
+            continue;
+        };
+        if repo.is_empty() || chart.is_empty() {
+            continue;
+        }
+        let raw = json!({
+            "apiVersion": "v2",
+            "name": chart,
+            "version": entry.version,
+            "repo": repo,
+            // helm search repo carries no chart creation time; Freelens' chart
+            // validator requires a non-empty string.
+            "created": "1970-01-01T00:00:00Z",
+            "appVersion": entry.app_version,
+            "description": entry.description,
+        });
+        let repo_entry = grouped
+            .entry(repo.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let Some(repo_map) = repo_entry.as_object_mut() else {
+            continue;
+        };
+        let chart_entry = repo_map
+            .entry(chart.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(versions) = chart_entry.as_array_mut() {
+            versions.push(raw);
+        }
+    }
+    Ok(Value::Object(grouped))
+}
+
+/// Lists the local Helm chart repositories (`helm repo list -o json`).
+#[tauri::command]
+pub async fn freelens_helm_repo_list() -> Result<Value, String> {
+    let args: Vec<String> = ["repo", "list", "--output", "json"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let output = run_helm_local(&args).await?;
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return Ok(json!([]));
+    }
+    let parsed: Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("helm repo list returned invalid JSON: {e}"))?;
+    let repos = match parsed {
+        Value::Array(items) => Value::Array(items),
+        Value::Object(mut map) => map.remove("repositories").unwrap_or_else(|| json!([])),
+        _ => json!([]),
+    };
+    Ok(repos)
+}
+
+/// Every chart version available in the local Helm repositories, grouped as
+/// `{ repo: { chart: [rawChart, ...] } }` for Freelens' Helm charts screens.
+#[tauri::command]
+pub async fn freelens_helm_repo_charts() -> Result<Value, String> {
+    let args: Vec<String> = ["search", "repo", "--versions", "--output", "json"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    match run_helm_local(&args).await {
+        Ok(output) => group_helm_search(&output),
+        Err(error)
+            if error.to_lowercase().contains("no repositories found")
+                || error.to_lowercase().contains("no results found") =>
+        {
+            Ok(json!({}))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// `helm show values|readme <repo>/<chart> [--version <v>]` for a chart in a
+/// configured repository. Returns the command's stdout as text.
+#[tauri::command]
+pub async fn freelens_helm_show(
+    kind: String,
+    chart: String,
+    version: Option<String>,
+) -> Result<String, String> {
+    if kind != "values" && kind != "readme" {
+        return Err(format!("unsupported helm show kind: {kind}"));
+    }
+    reject_flag_like("chart", &chart)?;
+    if !chart.contains('/') {
+        return Err(format!("chart must be repo/chart: {chart}"));
+    }
+    let mut args = vec!["show".to_string(), kind, chart];
+    if let Some(version) = version.filter(|v| !v.is_empty()) {
+        reject_flag_like("version", &version)?;
+        args.push("--version".into());
+        args.push(version);
+    }
+    run_helm_local(&args).await
+}
+
+/// Removes a chart repository from the local Helm configuration. There is no
+/// srelens capability for this (it mutates the local helm config, not a
+/// cluster); the command mirrors `helm repo remove`.
+#[tauri::command]
+pub async fn freelens_helm_repo_remove(name: String) -> Result<String, String> {
+    reject_flag_like("repository name", &name)?;
+    let args = vec!["repo".to_string(), "remove".to_string(), name];
+    run_helm_local(&args).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +763,45 @@ mod tests {
             Some("metadata.name=node-1".into())
         );
         assert!(parse_watch_target("/apis/apps/v1/namespaces/default/deployments/web").is_err());
+    }
+
+    #[test]
+    fn prometheus_range_path_encodes_query_and_rejects_bad_segments() {
+        let path = prometheus_range_path(
+            "monitoring",
+            "kube-prometheus-stack-prometheus",
+            9090,
+            "sum(rate(container_cpu_usage_seconds_total{namespace=\"default\"}[5m])) by (pod)",
+            "1700000000",
+            "1700003600",
+            "60",
+        )
+        .unwrap();
+        assert!(path.starts_with("/api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/query_range?query="));
+        assert!(path.contains("start=1700000000&end=1700003600&step=60"));
+        assert!(path.contains("%7Bnamespace%3D%22default%22%7D"));
+        assert!(prometheus_range_path("bad/ns", "svc", 9090, "up", "1", "2", "3").is_err());
+        assert!(prometheus_range_path("ns", "svc", 0, "up", "1", "2", "3").is_err());
+        assert!(prometheus_range_path("ns", "svc", 9090, "up", "", "2", "3").is_err());
+    }
+
+    #[test]
+    fn helm_search_entries_group_by_repo_and_chart() {
+        let grouped = group_helm_search(
+            r#"[
+                {"name":"bitnami/nginx","version":"15.0.0","app_version":"1.25.0","description":"web"},
+                {"name":"bitnami/nginx","version":"14.0.0","app_version":"1.24.0","description":"web"},
+                {"name":"bitnami/redis","version":"19.0.0","app_version":"7.2.0","description":"cache"},
+                {"name":"malformed","version":"1.0.0"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(grouped["bitnami"]["nginx"].as_array().unwrap().len(), 2);
+        assert_eq!(grouped["bitnami"]["nginx"][0]["version"], "15.0.0");
+        assert_eq!(grouped["bitnami"]["nginx"][0]["appVersion"], "1.25.0");
+        assert_eq!(grouped["bitnami"]["redis"][0]["repo"], "bitnami");
+        assert!(grouped.get("malformed").is_none());
+        assert_eq!(group_helm_search("").unwrap(), json!({}));
     }
 
     #[test]

@@ -191,16 +191,39 @@ describe("forkFetch against the bridge backend", () => {
     });
   });
 
-  it("refuses writes (mutations belong to srelens capabilities)", async () => {
+  it("routes deletes through the k8s.deleteResource capability", async () => {
+    handler = async (command, args) => {
+      if (command === "invoke_capability" && args?.id === "k8s.listContexts") return { contexts: [context] };
+      if (command === "invoke_capability" && args?.id === "k8s.listApiKinds") {
+        return {
+          kinds: [{ group: "", version: "v1", kind: "Pod", plural: "pods", namespaced: true }],
+        };
+      }
+      if (command === "invoke_capability" && args?.id === "k8s.deleteResource") {
+        return { name: "web-7d9c", ok: true };
+      }
+      return null;
+    };
     const { forkFetch } = await import("./fetch");
     const { clusterIdForContextKey } = await import("./cluster-id");
     const id = clusterIdForContextKey(context.key);
 
-    const res = await forkFetch("https://" + id + ".renderer.freelens.app/api-kube/api/v1/namespaces/default/pods", {
-      method: "DELETE",
-    });
+    const res = await forkFetch(
+      "https://" + id + ".renderer.freelens.app/api-kube/api/v1/namespaces/default/pods/web-7d9c?propagationPolicy=Background",
+      { method: "DELETE", body: JSON.stringify({ kind: "DeleteOptions", apiVersion: "v1" }) },
+    );
 
-    expect(res.status).toBe(501);
-    expect(calls).toEqual([]);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ kind: "Status", status: "Success" });
+    const call = calls.find((c) => c.args?.id === "k8s.deleteResource");
+    expect(call?.args?.input).toEqual({
+      context: "pinned-demo",
+      kind: "Pod",
+      namespace: "default",
+      name: "web-7d9c",
+      group: "",
+      version: "v1",
+      plural: "pods",
+    });
   });
 });

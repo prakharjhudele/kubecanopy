@@ -69,6 +69,8 @@ export default defineConfig({
       { find: /^node:tls$/, replacement: shims + "/tls.ts" },
       { find: /^tls$/, replacement: shims + "/tls.ts" },
       { find: "@freelens-core", replacement: coreSrc },
+      // Reuse Freelens' Helm-style PromQL builders in the metrics bridge.
+      { find: "@freelens-prometheus", replacement: resolve(root, "../packages/technical-features/prometheus/src") },
     ],
   },
   define: {

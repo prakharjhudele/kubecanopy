@@ -41,7 +41,8 @@
     "mobx-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "buffer": "^6.0.3"
+    "buffer": "^6.0.3",
+    "js-yaml": "catalog:"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "catalog:",
