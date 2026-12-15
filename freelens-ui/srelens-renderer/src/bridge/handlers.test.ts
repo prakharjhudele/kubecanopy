@@ -18,13 +18,33 @@ const contexts = [
   },
 ];
 
+const syncedContext = {
+  name: "synced",
+  stableId: "/tmp/kube/config#synced",
+  key: "/tmp/kube/config#synced",
+  pinnedId: "pinned-synced",
+  cluster: "synced",
+  server: "https://synced.example",
+  namespace: "default",
+  isCurrent: false,
+  isLocal: false,
+  sourceFile: "/tmp/kube/config",
+  authKind: "client certificate",
+};
+
 function installMock() {
   const calls: Array<{ id?: string; command: string; args?: Record<string, any> }> = [];
   (globalThis as any).__SRELENS_BRIDGE_MOCK__ = {
     async invoke(command: string, args?: Record<string, any>) {
       calls.push({ command, id: args?.id, args });
       if (command === "invoke_capability") {
-        if (args?.id === "k8s.listContexts") return { contexts };
+        if (args?.id === "k8s.listContexts") {
+          const paths = args?.input?.paths;
+
+          return {
+            contexts: Array.isArray(paths) && paths.includes("/tmp/kube/config") ? [...contexts, syncedContext] : contexts,
+          };
+        }
         if (args?.id === "k8s.listApiKinds") {
           return {
             kinds: [
@@ -198,6 +218,14 @@ describe("bridge handlers", () => {
       title: "Sync folder(s)",
     });
 
+    const clusterStores: any[] = [];
+    const catalogItems: any[] = [];
+
+    ipc.ipcRenderer.on("store-sync-renderer:core:lens-cluster-store", (_event: unknown, model: unknown) =>
+      clusterStores.push(model),
+    );
+    ipc.ipcRenderer.on("catalog:items", (_event: unknown, items: unknown) => catalogItems.push(items));
+
     ipc.ipcRenderer.send("store-sync-main:core:lens-user-store", {
       preferences: { syncKubeconfigEntries: [{ filePath: "/tmp/kube" }] },
     });
@@ -213,6 +241,17 @@ describe("bridge handlers", () => {
       ).toBe(true),
     );
     expect(calls.some((call) => call.command === "freelens_expand_kubeconfig_paths")).toBe(true);
+
+    // The cluster store must receive the synced cluster too; otherwise the
+    // catalog lists it but opening its frame fails with "unknown clusterId".
+    await vi.waitFor(() =>
+      expect(
+        clusterStores.some((model) =>
+          model?.clusters?.some((cluster: any) => cluster.contextName === "synced"),
+        ),
+      ).toBe(true),
+    );
+    expect(catalogItems.flat().some((item: any) => item.metadata?.name === "synced")).toBe(true);
   });
 
   it("forwards window actions and the hamburger app menu to the host", async () => {

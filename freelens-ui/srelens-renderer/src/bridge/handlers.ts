@@ -340,6 +340,21 @@ async function publishCatalogItems(refresh = true): Promise<void> {
   }
 }
 
+/**
+ * Push the current kubeconfig contexts into Freelens's lens-cluster-store.
+ * The catalog can list an added/synced cluster from catalog:items, but opening
+ * its cluster frame calls getClusterById on the cluster store; without this
+ * update the root store lacks the new cluster ("unknown clusterId", blank view).
+ */
+async function publishClusterStore(): Promise<void> {
+  try {
+    const model = await clusterStoreModel();
+    emitFromHost("store-sync-renderer:core:lens-cluster-store", model);
+  } catch (error) {
+    console.warn("[bridge] could not publish the cluster store", error);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Registration                                                        */
 /* ------------------------------------------------------------------ */
@@ -380,6 +395,7 @@ export function registerBridgeHandlers(): void {
       if (syncChanged) {
         invalidateContexts();
         void publishCatalogItems(true);
+        void publishClusterStore();
       }
       return;
     }
@@ -412,6 +428,7 @@ export function registerBridgeHandlers(): void {
       await invokeCommand<string>("save_pasted_kubeconfig", { content, name: null });
       invalidateContexts();
       await publishCatalogItems(true);
+      await publishClusterStore();
 
       return { callWasSuccessful: true };
     } catch (error) {
@@ -424,6 +441,7 @@ export function registerBridgeHandlers(): void {
   void listenEvent("kubeconfig-changed", () => {
     invalidateContexts();
     void publishCatalogItems(true);
+    void publishClusterStore();
   }).catch((error) => console.warn("[bridge] could not listen for kubeconfig changes", error));
 
   /* --- cluster activation / state sync --- */
