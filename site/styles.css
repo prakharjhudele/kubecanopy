@@ -251,6 +251,32 @@ main {
   height: auto;
 }
 
+.not-found {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: min(760px, calc(100% - 48px));
+  min-height: 66vh;
+  margin: 0 auto;
+  padding: 64px 0;
+  text-align: center;
+}
+
+.not-found h1 {
+  margin: 0;
+  font-size: clamp(2.2rem, 5vw, 3.6rem);
+  letter-spacing: -0.04em;
+  line-height: 1.08;
+}
+
+.not-found .lede {
+  margin-top: 16px;
+}
+
+.not-found .hero-actions {
+  margin-top: 24px;
+}
+
 .downloads {
   width: min(var(--max), calc(100% - 48px));
   margin: 0 auto;
