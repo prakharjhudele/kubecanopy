@@ -65,6 +65,24 @@ a prerelease suffix (`v0.2.0-rc.1`) are marked as prereleases.
 The workflow needs `contents: write` for `GITHUB_TOKEN` (declared on the
 publish job only). Forked repositories use their own token and releases.
 
+## Download page
+
+The static page in [`site/`](../site/) is deployed by
+[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) to
+`https://prakharjhudele.github.io/kubecanopy/`. It reads the latest GitHub
+Release at runtime and points the macOS, Windows and Linux buttons at that
+release's DMG, EXE/MSI, AppImage, deb and rpm assets. Without a published
+release the buttons fall back to the repository's Releases page.
+
+Enable it under **Settings → Pages → Build and deployment → GitHub Actions**.
+GitHub Pages is available for public repositories on GitHub Free; private
+repositories need GitHub Pro/Team (or the repository must be made public).
+The workflow's `configure-pages` step also requests enablement, but the
+plan must allow Pages for this repository.
+
+If the repository moves, update `REPO` in `site/app.js` and the links in
+`site/index.html`.
+
 ## Optional signing
 
 Builds are unsigned unless you configure signing. Unsigned macOS builds trigger
