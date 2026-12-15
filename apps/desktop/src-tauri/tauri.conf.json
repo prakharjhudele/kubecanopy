@@ -42,6 +42,7 @@
     "active": true,
     "targets": "all",
     "publisher": "KubeCanopy contributors",
+    "homepage": "https://github.com/prakharjhudele/kubecanopy",
     "license": "MIT",
     "copyright": "Copyright (c) 2026 KubeCanopy contributors; portions Copyright (c) 2026 srelens contributors and Copyright (c) 2024-2026 Freelens Authors, 2022 OpenLens Authors",
     "category": "DeveloperTool",

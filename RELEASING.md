@@ -14,14 +14,16 @@ repositories, AUR keys, updater keys or Apple team identifiers are used.
 | Deep-link scheme | `kubecanopy://` | `tauri.conf.json`, `linux/kubecanopy.desktop`, `deep_link.rs` docs |
 | Icons | KubeCanopy canopy mark | `apps/desktop/src-tauri/icons/` (source: `icons/icon.svg`), `docs/assets/kubecanopy.svg` |
 | Publisher / copyright | KubeCanopy contributors + upstream notices | `tauri.conf.json` `bundle.publisher` / `bundle.copyright`, `NOTICE.md` |
+| Homepage / repository | `https://github.com/prakharjhudele/kubecanopy` | `tauri.conf.json` `bundle.homepage`, root and renderer `package.json`, `apps/desktop/src-tauri/Cargo.toml` |
 | Updater | **Disabled** (no plugin, no endpoints) | `tauri.conf.json`, `lib.rs`, `updater.rs`, `Cargo.toml` |
 | Licences | MIT (upstream notices kept) | `LICENSE`, `freelens-ui/LICENSE`, `LICENSES/`, `NOTICE.md`; bundled as app resources |
 
 If you rename the product or use your own GitHub org/domain, update the
 identifier everywhere in the table (search for `io.github.kubecanopy.desktop`
-and `KubeCanopy`). The homepage field is intentionally omitted from
-`tauri.conf.json`; add your repository URL there if you want it in package
-metadata.
+and `KubeCanopy`). Package metadata points at
+`https://github.com/prakharjhudele/kubecanopy`; if the repository moves, update
+`bundle.homepage` in `tauri.conf.json`, the `homepage` / `repository` fields in
+the root and renderer `package.json`, and the desktop crate's Cargo metadata.
 
 ## Cutting a release
 

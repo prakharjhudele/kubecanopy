@@ -2,6 +2,11 @@
   "packageManager": "pnpm@11.24.0",
   "name": "srelens-tauri",
   "private": true,
+  "homepage": "https://github.com/prakharjhudele/kubecanopy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/prakharjhudele/kubecanopy.git"
+  },
   "scripts": {
     "dev": "pnpm --filter @srelens/desktop tauri dev",
     "tauri": "pnpm --filter @srelens/desktop tauri",

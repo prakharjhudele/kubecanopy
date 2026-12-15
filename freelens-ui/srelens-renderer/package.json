@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "description": "Freelens renderer UI on the srelens Rust/Tauri backend (fork of srelens)",
+  "homepage": "https://github.com/prakharjhudele/kubecanopy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/prakharjhudele/kubecanopy.git"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
