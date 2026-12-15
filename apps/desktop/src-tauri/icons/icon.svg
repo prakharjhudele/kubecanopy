@@ -1,30 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <title>KubeCanopy</title>
   <defs>
-    <linearGradient id="lg" x1="8" y1="56" x2="56" y2="8" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#8b5cf6"/>
-      <stop offset=".55" stop-color="#e457c2"/>
-      <stop offset="1" stop-color="#fb923c"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d1b30"/>
+      <stop offset="1" stop-color="#122c3e"/>
     </linearGradient>
-    <linearGradient id="lg2" x1="12" y1="32" x2="52" y2="32" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#c4a7ff"/>
-      <stop offset="1" stop-color="#ff8de0"/>
-    </linearGradient>
-    <radialGradient id="glass" cx=".38" cy=".32" r=".9">
-      <stop offset="0" stop-color="#241a3d"/>
-      <stop offset="1" stop-color="#0b0816"/>
-    </radialGradient>
   </defs>
-  <!-- hexagon (kubernetes) -->
-  <path d="M32 3.5 56.5 17.6v28.3L32 60.5 7.5 45.9V17.6Z"
-        fill="url(#glass)" stroke="url(#lg)" stroke-width="3.2" stroke-linejoin="round"/>
-  <!-- lens ring -->
-  <circle cx="32" cy="32" r="15.5" stroke="url(#lg)" stroke-width="2.6" opacity=".95"/>
-  <circle cx="32" cy="32" r="15.5" stroke="#c4a7ff" stroke-width="2.6" opacity=".18" transform="translate(0 1)"/>
-  <!-- heartbeat pulse through the lens -->
-  <path d="M14 32h8.5l3-6.5 5 13.5 5.5-19 4.5 12h9.5"
-        stroke="url(#lg2)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- lens glint -->
-  <path d="M23.5 22.5a13 13 0 0 1 9-3.5" stroke="#e6d9ff" stroke-width="2" stroke-linecap="round" opacity=".55"/>
-  <!-- signal dot -->
-  <circle cx="50" cy="32" r="2.6" fill="#ff8de0"/>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <rect x="10" y="10" width="1004" height="1004" rx="222" stroke="#fff" stroke-opacity=".13" stroke-width="5"/>
+
+  <!-- canopy links between the four connected nodes -->
+  <g stroke="#e8f1f8" stroke-linecap="round">
+    <path d="M512 320 334 528M512 320 690 528" stroke-opacity=".93" stroke-width="40"/>
+    <path d="M334 528 690 528" stroke-opacity=".59" stroke-width="34"/>
+    <path d="M334 528 512 706M690 528 512 706" stroke-opacity=".84" stroke-width="36"/>
+  </g>
+
+  <!-- soft halos -->
+  <g fill="#fff" fill-opacity=".07">
+    <circle cx="512" cy="320" r="104"/>
+    <circle cx="334" cy="528" r="104"/>
+    <circle cx="690" cy="528" r="104"/>
+    <circle cx="512" cy="706" r="80"/>
+  </g>
+
+  <!-- nodes -->
+  <g stroke="#fff" stroke-opacity=".1" stroke-width="6">
+    <circle cx="512" cy="320" r="88" fill="#ffb454"/>
+    <circle cx="334" cy="528" r="88" fill="#36d6c4"/>
+    <circle cx="690" cy="528" r="88" fill="#8b7cf6"/>
+    <circle cx="512" cy="706" r="64" fill="#e8f1f8"/>
+  </g>
+
+  <!-- specular highlights -->
+  <g fill="#fff" fill-opacity=".37">
+    <circle cx="485.6" cy="291.8" r="19.4"/>
+    <circle cx="307.6" cy="499.8" r="19.4"/>
+    <circle cx="663.6" cy="499.8" r="19.4"/>
+    <circle cx="492.8" cy="685.4" r="14.1"/>
+  </g>
 </svg>

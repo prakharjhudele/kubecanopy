@@ -696,7 +696,7 @@ as the others.
    ([below](#updating)).
 
 Desktop preferences are stored in a schema-versioned `settings.json` under the
-OS application-config directory (`app.srelens.desktop`). That location is tied
+OS application-config directory (`io.github.kubecanopy.desktop`). That location is tied
 to the application identifier rather than the executable name, so preferences
 survive dev/installed builds and binary renames. The first launch after an
 upgrade imports the previous WebView `localStorage` values automatically.

@@ -73,8 +73,8 @@ fn encoded_context(context_id: &str) -> String {
 /// window switcher shortens a long title from the end.
 fn window_title(name: &str) -> String {
     match name.trim() {
-        "" => "srelens".into(),
-        name => format!("{name} — srelens"),
+        "" => "KubeCanopy".into(),
+        name => format!("{name} — KubeCanopy"),
     }
 }
 
@@ -137,7 +137,7 @@ mod tests {
     fn a_see_through_window_still_opens() {
         let app = tauri::test::mock_app();
         let window = see_through(WebviewWindowBuilder::new(&app, "glass", WebviewUrl::default()))
-            .title("srelens")
+            .title("KubeCanopy")
             .build()
             .expect("a see-through window builds");
         assert_eq!(window.label(), "glass");
@@ -213,14 +213,14 @@ mod tests {
     /// A context window is named for its cluster, in the words the reader
     /// sees for it, so the OS window switcher can tell two of them apart
     /// (#150). The cluster comes first: a taskbar or switcher shortens a long
-    /// title from the end, and "srelens" is the same in every window.
+    /// title from the end, and "KubeCanopy" is the same in every window.
     #[test]
     fn a_context_window_is_titled_after_its_context() {
-        assert_eq!(window_title("prod-eu"), "prod-eu — srelens");
-        assert_eq!(window_title("  kube_prod/default "), "kube_prod/default — srelens");
+        assert_eq!(window_title("prod-eu"), "prod-eu — KubeCanopy");
+        assert_eq!(window_title("  kube_prod/default "), "kube_prod/default — KubeCanopy");
         // Nothing to name it after: the app's own name, not a dangling dash.
-        assert_eq!(window_title(""), "srelens");
-        assert_eq!(window_title("   "), "srelens");
+        assert_eq!(window_title(""), "KubeCanopy");
+        assert_eq!(window_title("   "), "KubeCanopy");
     }
 
     /// The command against a MockRuntime app: the first call creates the window

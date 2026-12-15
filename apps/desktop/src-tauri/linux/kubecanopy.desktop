@@ -1,0 +1,24 @@
+{{!
+  Desktop entry for the .deb and .rpm packages.
+
+  Based on tauri-bundler's default template with GenericName and Keywords so
+  the app is findable by what it does ("kubernetes", "k8s", "cluster") as well
+  as by name. StartupWMClass uses the executable Tauri emits; MimeType carries
+  the kubecanopy:// scheme handler that makes deep links work.
+}}
+[Desktop Entry]
+Categories={{categories}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec={{exec}} %u
+StartupWMClass={{exec}}
+Icon={{icon}}
+Name={{name}}
+GenericName=Kubernetes Workspace
+Keywords=kubernetes;k8s;kubectl;cluster;container;devops;helm;canopy;
+Terminal=false
+Type=Application
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

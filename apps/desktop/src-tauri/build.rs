@@ -56,5 +56,5 @@ fn embed_common_controls_manifest_in_test_binaries() {
     // the app on Windows, which is this trade-off announcing itself.
     println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", out.display());
-    println!("cargo:rustc-link-arg-bin=srelens=/MANIFEST:NO");
+    println!("cargo:rustc-link-arg-bin=kubecanopy=/MANIFEST:NO");
 }

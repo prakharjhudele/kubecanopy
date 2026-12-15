@@ -1,0 +1,14 @@
+/* KubeCanopy fork branding: replace the Freelens logo on the welcome screen
+   with the KubeCanopy icon, without modifying vendored Freelens components. */
+[data-testid="welcome-page"] [data-testid="no-welcome-banners-icon"] {
+  display: none !important;
+}
+
+[data-testid="welcome-page"] [data-testid="welcome-banner-container"]::before {
+  content: "";
+  display: block;
+  width: 180px;
+  height: 180px;
+  margin: 0 auto 6px;
+  background: url("./assets/kubecanopy.svg") center / contain no-repeat;
+}

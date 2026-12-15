@@ -3,7 +3,7 @@
   "app": {
     "windows": [
       {
-        "title": "srelens",
+        "title": "KubeCanopy",
         "width": 1440,
         "height": 900,
         "minWidth": 960,

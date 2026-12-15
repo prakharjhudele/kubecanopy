@@ -140,7 +140,7 @@ const TOKEN_ENV: &str = "SRELENS_MCP_TOKEN";
 fn mcp_dir() -> std::path::PathBuf {
     dirs::config_dir()
         .expect("could not resolve the platform config directory")
-        .join("app.srelens.desktop") // tauri.conf.json "identifier"
+        .join("io.github.kubecanopy.desktop") // tauri.conf.json "identifier"
         .join("mcp")
 }
 
@@ -171,7 +171,7 @@ fn run_mcp_http(
 ) {
     let addr: std::net::SocketAddr = addr.parse().unwrap_or_else(|_| {
         eprintln!(
-            "srelens: invalid --mcp-http address {addr:?} (expected host:port, e.g. 127.0.0.1:8765)"
+            "KubeCanopy: invalid --mcp-http address {addr:?} (expected host:port, e.g. 127.0.0.1:8765)"
         );
         std::process::exit(2);
     });
@@ -180,7 +180,7 @@ fn run_mcp_http(
     // bound below, in the runtime, and cannot be handed a different address.
     if let Err(e) = srelens_mcp::http::check_bind_addr(addr, exposure) {
         eprintln!(
-            "srelens: {e}. To serve on that address anyway, pass --mcp-expose-http: the server \
+            "KubeCanopy: {e}. To serve on that address anyway, pass --mcp-expose-http: the server \
              then speaks plain HTTP to anyone who can reach it, with the bearer token as the \
              only barrier (see docs/MCP.md, \"Security model\")."
         );
@@ -212,12 +212,12 @@ fn run_mcp_http(
                 if let Err(e) =
                     srelens_desktop_lib::vault::unlock_with_master_password(&vault, &mcp_dir(), &password)
                 {
-                    eprintln!("srelens: SRELENS_MASTER_PASSWORD did not unlock the vault: {e}");
+                    eprintln!("KubeCanopy: SRELENS_MASTER_PASSWORD did not unlock the vault: {e}");
                     std::process::exit(2);
                 }
             }
             None => eprintln!(
-                "srelens: the secrets vault is password-locked; set SRELENS_MASTER_PASSWORD to unlock it, or pass the token via {TOKEN_ENV}"
+                "KubeCanopy: the secrets vault is password-locked; set SRELENS_MASTER_PASSWORD to unlock it, or pass the token via {TOKEN_ENV}"
             ),
         }
     }
@@ -238,19 +238,19 @@ fn run_mcp_http(
                     // vault exists) and real write failures — either way the
                     // HTTP transport must not serve with a token nobody can
                     // reuse next run.
-                    eprintln!("srelens: could not persist the MCP token: {e}");
+                    eprintln!("KubeCanopy: could not persist the MCP token: {e}");
                     std::process::exit(2);
                 }
                 // stderr, not stdout: stdout is the JSON-RPC channel on the
                 // stdio transport and must stay parseable. HTTP has no such
                 // constraint but stays consistent with stdio here.
-                eprintln!("srelens: generated MCP token: {}", t.as_str());
+                eprintln!("KubeCanopy: generated MCP token: {}", t.as_str());
                 t
             }
         },
     };
     if vault.key_source() == "file" {
-        eprintln!("srelens: no OS keychain available, holding the vault master key in a 0600 file");
+        eprintln!("KubeCanopy: no OS keychain available, holding the vault master key in a 0600 file");
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -316,7 +316,7 @@ fn run_mcp_http(
         let listener = match srelens_mcp::http::HttpListener::bind(addr, exposure).await {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("srelens: could not bind --mcp-http {addr}: {e}");
+                eprintln!("KubeCanopy: could not bind --mcp-http {addr}: {e}");
                 std::process::exit(1);
             }
         };

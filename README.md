@@ -1,13 +1,33 @@
-> **srelens-freelens fork.** This repository forks srelens and replaces the
-> desktop app's frontend with the Freelens UI: the Tauri host and Rust crates
-> here are srelens's low-footprint backend, `freelens-ui/` holds the vendored
-> Freelens renderer workspace, and `freelens-ui/srelens-renderer/` is the
-> Vite app that bridges it onto the backend. See [docs/FORK.md](docs/FORK.md)
-> for the architecture, what is bridged, and how to run it.
+<div align="center">
 
-<p align="center">
-  <img src="docs/assets/logo-full.svg" alt="srelens" width="380" />
-</p>
+<img src="docs/assets/kubecanopy.svg" alt="KubeCanopy" width="150" />
+
+# KubeCanopy
+
+**A Kubernetes IDE with the Freelens UI on the srelens Rust/Tauri backend.**
+
+KubeCanopy is an independent fork of [srelens](https://github.com/srelens/srelens)
+that replaces srelens's desktop frontend with the
+[Freelens](https://github.com/freelensapp/freelens) renderer UI. The Tauri host
+and pure-Rust crates are srelens's low-footprint backend; `freelens-ui/` holds
+the vendored Freelens workspace, and `freelens-ui/srelens-renderer/` is the
+Vite app that bridges it onto that backend.
+
+- Architecture, bridged features and limitations: [`docs/FORK.md`](docs/FORK.md)
+- Releasing and signing: [`RELEASING.md`](RELEASING.md)
+- Upstream attribution and licences: [`NOTICE.md`](NOTICE.md)
+
+Desktop releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml)
+for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. In-app
+auto-update is disabled in this fork; install new releases from the GitHub
+Releases page.
+
+> KubeCanopy is not affiliated with or endorsed by the srelens project or the
+> Freelens Authors. The rest of this README is inherited from upstream srelens
+> and describes the backend, CLI (`srectl`) and MCP server; the desktop app in
+> this fork serves the Freelens UI instead of the srelens React UI.
+
+</div>
 
 <h3 align="center">The Kubernetes control room—built in Rust, ready for engineers and AI agents.</h3>
 

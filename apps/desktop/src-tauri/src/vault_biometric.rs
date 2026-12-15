@@ -24,7 +24,7 @@ use tauri_plugin_biometry::{BiometryExt, DataOptions, GetDataOptions, SetDataOpt
 use crate::vault::{self, Vault};
 
 /// Biometric-store coordinates for the master key.
-const BIO_DOMAIN: &str = "app.srelens.desktop.vault";
+const BIO_DOMAIN: &str = "io.github.kubecanopy.desktop.vault";
 const BIO_NAME: &str = "master-key";
 /// A name that never holds data, so deleting it to probe the store is a no-op.
 const BIO_PROBE_NAME: &str = "store-probe";
@@ -239,7 +239,7 @@ pub async fn vault_biometric_unlock(
         .get_data(GetDataOptions {
             domain: BIO_DOMAIN.to_string(),
             name: BIO_NAME.to_string(),
-            reason: "Unlock srelens's secrets".to_string(),
+            reason: "Unlock KubeCanopy's secrets".to_string(),
             cancel_title: Some("Cancel".to_string()),
         })
         .map_err(|e| format!("biometric unlock failed: {e}"))?;

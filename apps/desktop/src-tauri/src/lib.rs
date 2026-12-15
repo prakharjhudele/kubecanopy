@@ -143,12 +143,12 @@ fn install_macos_menu(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle();
 
     let about = AboutMetadata {
-        name: Some("srelens".into()),
+        name: Some("KubeCanopy".into()),
         version: Some(env!("CARGO_PKG_VERSION").into()),
         ..Default::default()
     };
 
-    let app_menu = SubmenuBuilder::new(handle, "srelens")
+    let app_menu = SubmenuBuilder::new(handle, "KubeCanopy")
         .about(Some(about))
         .separator()
         .services()
@@ -310,7 +310,7 @@ pub fn run() {
     // single-instance is registered BEFORE every other plugin, as the plugin
     // requires: it has to claim the lock and hand a second launch's argv over
     // before anything else initializes. Its `deep-link` feature forwards those
-    // arguments to the deep-link plugin first, so an `srelens://` link on
+    // arguments to the deep-link plugin first, so a `kubecanopy://` link on
     // Windows/Linux reaches the running app rather than starting a rival one.
     #[cfg(desktop)]
     let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(
@@ -328,7 +328,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init());
     #[cfg(desktop)]
     let builder = builder
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // No tauri-plugin-updater: in-app auto-update is disabled in this fork
+        // build (see updater.rs). Releases are plain GitHub Release assets.
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_deep_link::init())
         // Size, position and maximized state, restored at window creation.
@@ -347,7 +348,7 @@ pub fn run() {
             // stdout in dev for convenience.
             let mut log_targets = vec![tauri_plugin_log::Target::new(
                 tauri_plugin_log::TargetKind::LogDir {
-                    file_name: Some("srelens".into()),
+                    file_name: Some("kubecanopy".into()),
                 },
             )];
             if cfg!(debug_assertions) {
@@ -367,7 +368,7 @@ pub fn run() {
                     .targets(log_targets)
                     .build(),
             )?;
-            log::info!("srelens {} starting", env!("CARGO_PKG_VERSION"));
+            log::info!("KubeCanopy {} starting", env!("CARGO_PKG_VERSION"));
             // Only impose the default geometry on a first launch: after that
             // the window-state plugin has already restored the user's own
             // size and position, and re-centering would undo it every time.

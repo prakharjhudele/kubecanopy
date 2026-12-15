@@ -226,7 +226,7 @@ impl AiSettings {
         // Fallback: check desktop app's settings if present
         if let Some(data_dir) = dirs::data_dir() {
             let desktop_settings_path = data_dir
-                .join("app.srelens.desktop")
+                .join("io.github.kubecanopy.desktop")
                 .join("llm")
                 .join("settings.json");
             if let Ok(content) = std::fs::read_to_string(&desktop_settings_path) {

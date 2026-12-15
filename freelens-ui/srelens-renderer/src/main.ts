@@ -9,6 +9,7 @@ import "@freelensapp/icon/styles";
 import "@freelensapp/animate/styles";
 import "@freelensapp/notifications/styles";
 import "@freelensapp/spinner/styles";
+import "./brand.css";
 
 import { animateFeature } from "@freelensapp/animate";
 import { applicationFeature, startApplicationInjectionToken } from "@freelensapp/application";

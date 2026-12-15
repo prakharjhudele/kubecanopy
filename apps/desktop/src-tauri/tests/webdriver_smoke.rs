@@ -24,7 +24,7 @@
 //!
 //! Environment:
 //! - `SRELENS_E2E_CONTEXT`   — kube context (default `kind-srelens-e2e`)
-//! - `SRELENS_SMOKE_APP`     — app binary (default `<workspace>/target/debug/srelens`)
+//! - `SRELENS_SMOKE_APP`     — app binary (default `<workspace>/target/debug/kubecanopy`)
 //! - `SRELENS_SMOKE_FULL=1`  — adds the exec + port-forward tier (release runs)
 //! - `SRELENS_SMOKE_ARTIFACTS` — where failure artifacts (screenshot + app
 //!   logs) are written (default `/tmp/srelens-smoke-artifacts`)
@@ -309,7 +309,7 @@ async fn smoke_launch_to_logs_against_kind() {
 
     let app = std::env::var("SRELENS_SMOKE_APP")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| workspace_root().join("target/debug/srelens"));
+        .unwrap_or_else(|_| workspace_root().join("target/debug/kubecanopy"));
     assert!(
         app.exists(),
         "app binary missing at {app:?} — build with \

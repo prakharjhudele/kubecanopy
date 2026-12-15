@@ -5,11 +5,11 @@ import { getInjectable } from "@ogre-tools/injectable";
 const applicationInformationInjectable = getInjectable({
   id: "application-information",
   instantiate: () => ({
-    name: "freelens",
+    name: "kubecanopy",
     version: "2.2.0-0",
-    productName: "Freelens",
-    copyright: "© 2024-2026 Freelens Authors",
-    description: "Freelens UI on the srelens backend",
+    productName: "KubeCanopy",
+    copyright: "© 2026 KubeCanopy contributors; UI © 2024-2026 Freelens Authors",
+    description: "KubeCanopy: Freelens UI on the srelens backend",
     k8sProxyVersion: "2.0.2",
     bundledKubectlVersion: "1.37.4",
     bundledHelmVersion: "4.3.3",

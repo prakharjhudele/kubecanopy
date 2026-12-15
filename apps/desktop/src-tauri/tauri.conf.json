@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "srelens",
-  "mainBinaryName": "srelens",
+  "productName": "KubeCanopy",
+  "mainBinaryName": "kubecanopy",
   "version": "0.19.0",
-  "identifier": "app.srelens.desktop",
+  "identifier": "io.github.kubecanopy.desktop",
   "build": {
     "frontendDist": "../../../freelens-ui/srelens-renderer/dist",
     "devUrl": "http://localhost:1450",
@@ -14,7 +14,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Freelens",
+        "title": "KubeCanopy",
         "width": 1440,
         "height": 900,
         "minWidth": 960,
@@ -30,16 +30,10 @@
     }
   },
   "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://github.com/srelens/srelens/releases/latest/download/latest.json"
-      ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY0RkY3MDRGOTgzRjQwOQpSV1FKOUlQNUJQZFBCdk96SU9Oc0t1bGY5bXcyWCt2VGNab2xyaWgwMStKeHhnRjRWVk4wdlBvVwo="
-    },
     "deep-link": {
       "desktop": {
         "schemes": [
-          "srelens"
+          "kubecanopy"
         ]
       }
     }
@@ -47,14 +41,17 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "publisher": "srelens",
-    "homepage": "https://srelens.com",
+    "publisher": "KubeCanopy contributors",
     "license": "MIT",
-    "copyright": "Copyright (c) srelens contributors",
+    "copyright": "Copyright (c) 2026 KubeCanopy contributors; portions Copyright (c) 2026 srelens contributors and Copyright (c) 2024-2026 Freelens Authors, 2022 OpenLens Authors",
     "category": "DeveloperTool",
-    "shortDescription": "Freelens UI on the srelens backend",
-    "longDescription": "srelens-freelens: the Freelens Kubernetes IDE renderer running on srelens's low-footprint Rust/Tauri backend.",
-    "createUpdaterArtifacts": true,
+    "shortDescription": "Kubernetes IDE with the Freelens UI on the srelens backend",
+    "longDescription": "KubeCanopy is an independent fork of srelens that runs the Freelens Kubernetes IDE renderer on srelens's low-footprint Rust/Tauri backend.",
+    "resources": {
+      "../../../LICENSES/srelens-MIT.txt": "licenses/srelens-MIT.txt",
+      "../../../LICENSES/freelens-MIT.txt": "licenses/freelens-MIT.txt",
+      "../../../NOTICE.md": "licenses/NOTICE.md"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/64x64.png",
@@ -64,23 +61,20 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "android": {
-      "debugApplicationIdSuffix": ".debug"
-    },
     "linux": {
       "deb": {
         "depends": [
           "libwebkit2gtk-4.1-0",
           "libgtk-3-0"
         ],
-        "desktopTemplate": "linux/srelens.desktop"
+        "desktopTemplate": "linux/kubecanopy.desktop"
       },
       "rpm": {
         "depends": [
           "webkit2gtk4.1",
           "gtk3"
         ],
-        "desktopTemplate": "linux/srelens.desktop"
+        "desktopTemplate": "linux/kubecanopy.desktop"
       }
     }
   }

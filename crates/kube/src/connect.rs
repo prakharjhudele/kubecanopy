@@ -85,7 +85,7 @@ pub fn default_kubeconfig_dir() -> Option<PathBuf> {
     }
     Some(
         dirs::config_dir()?
-            .join("app.srelens.desktop")
+            .join("io.github.kubecanopy.desktop")
             .join("kubeconfigs"),
     )
 }

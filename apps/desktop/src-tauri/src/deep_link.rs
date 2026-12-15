@@ -1,9 +1,9 @@
-//! Deep links (`srelens://`), single-instance focus, and window-state glue
+//! Deep links (`kubecanopy://`), single-instance focus, and window-state glue
 //! for issue #36.
 
 /// Deep links that arrived before the frontend consumed them.
 ///
-/// A cold start via `srelens://…` delivers the URL while the WebView is still
+/// A cold start via `kubecanopy://…` delivers the URL while the WebView is still
 /// booting, so an event alone would be emitted into the void. Every link is
 /// queued here and the frontend DRAINS the queue (see
 /// `take_pending_deep_links`), with the event acting only as a nudge — so a
@@ -77,7 +77,7 @@ pub fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             "main",
             WebviewUrl::App("index.html".into()),
         ))
-        .title("srelens")
+        .title("KubeCanopy")
         .inner_size(1440.0, 900.0)
         .min_inner_size(960.0, 640.0)
         .center()
@@ -96,7 +96,7 @@ pub fn has_saved_window_state(app: &tauri::App) -> bool {
         .unwrap_or(false)
 }
 
-/// Route `srelens://` links to the frontend.
+/// Route `kubecanopy://` links to the frontend.
 pub fn register_deep_links(app: &tauri::App) {
     use tauri::{Emitter, Manager};
     use tauri_plugin_deep_link::DeepLinkExt;

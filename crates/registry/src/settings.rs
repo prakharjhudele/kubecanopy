@@ -282,7 +282,7 @@ fn write_document(path: &Path, document: &SettingsDocument) -> Result<(), String
 pub fn default_settings_path() -> Option<PathBuf> {
     Some(
         dirs::config_dir()?
-            .join("app.srelens.desktop")
+            .join("io.github.kubecanopy.desktop")
             .join("settings.json"),
     )
 }
@@ -485,7 +485,7 @@ mod tests {
         // Some() on any machine with a resolvable config dir; the None arm is
         // the unresolvable-config-dir case, which must not panic the GUI.
         let path = default_settings_path().expect("config dir resolvable in the test environment");
-        assert!(path.ends_with(Path::new("app.srelens.desktop").join("settings.json")));
+        assert!(path.ends_with(Path::new("io.github.kubecanopy.desktop").join("settings.json")));
     }
 
     #[test]

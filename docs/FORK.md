@@ -1,8 +1,12 @@
 # srelens-freelens: Freelens UI on the srelens backend
 
-This repository is a fork of [srelens](https://github.com/srelens/srelens) whose
-desktop app serves the **Freelens** renderer UI while keeping srelens's
-low-footprint Rust/Tauri backend (`apps/desktop/src-tauri` + `crates/*`).
+This repository is **KubeCanopy**, an independent fork of
+[srelens](https://github.com/srelens/srelens) whose desktop app serves the
+**Freelens** renderer UI while keeping srelens's low-footprint Rust/Tauri
+backend (`apps/desktop/src-tauri` + `crates/*`). The fork ships under its own
+product name, binary (`kubecanopy`), bundle identifier
+(`io.github.kubecanopy.desktop`), deep-link scheme (`kubecanopy`) and icons;
+upstream attribution and MIT licence texts are in `NOTICE.md` and `LICENSES/`.
 
 - `crates/`, `apps/desktop/src-tauri`: srelens's Rust core and Tauri host.
   The fork additions here are `freelens_bridge.rs` (Kube API, Prometheus and
@@ -249,6 +253,29 @@ way without per-kind code.
   once (`[bridge] no handler for …`) and reject; they show up in Freelens's
   error notifications or console.
 
+## Fork identity, releases and licences
+
+- **Identity**: product name `KubeCanopy`, main binary `kubecanopy`, bundle
+  identifier / config directory `io.github.kubecanopy.desktop`, deep-link
+  scheme `kubecanopy`, publisher "KubeCanopy contributors". The window title,
+  renderer welcome screen, macOS menu, log file name and Linux desktop entry
+  use the new name; KubeCanopy icons live in
+  `apps/desktop/src-tauri/icons/` (SVG source `icons/icon.svg`).
+- **Auto-update is disabled**: the srelens updater plugin, endpoints and
+  signing key were removed. `update_check` / `update_install` return a clear
+  "disabled" error; releases are plain GitHub Release assets built by
+  `.github/workflows/release.yml` for macOS (arm64/x64), Windows x64 and Linux
+  x64. See [`RELEASING.md`](../RELEASING.md) for tagging, optional signing
+  secrets and the output asset list.
+- **Licences and notices**: root `LICENSE` (srelens MIT) and
+  `freelens-ui/LICENSE` (Freelens/OpenLens MIT) are kept unchanged;
+  `LICENSES/` holds copies for packaging, `NOTICE.md` records attribution and
+  trademark notes. Tauri bundles these files into the app's `licenses/`
+  resource directory, and the release job attaches them to the GitHub Release.
+- Removed upstream-only publish workflows (`aur-publish.yml`,
+  `homebrew-publish.yml`) so a fork never attempts to publish to srelens's AUR
+  or Homebrew channels.
+
 ## Development
 
 Prerequisites: Node 24 or 26, the pnpm version in `freelens-ui/package.json`
@@ -319,6 +346,9 @@ bridged routes.
   window through srelens's `start_pod_exec` / `start_terminal` commands; a
   local terminal is a shell on this machine (the same thing srelens's own
   desktop terminal offers). Attach/debug/node/drain terminals stay disabled.
+- Letting the user call `update_check` / `update_install`: both
+  commands return a "disabled in this build" error. There is no updater plugin,
+  endpoint or signing key and no background update check.
 - Local Helm commands (`freelens_helm_repo_list`, `freelens_helm_repo_charts`,
   `freelens_helm_show`) are read-only invocations of the user's `helm`;
   `freelens_helm_repo_remove` edits the user's local Helm repository config

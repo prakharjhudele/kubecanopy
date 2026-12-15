@@ -5,7 +5,7 @@
 //!
 //! Provides built-in battle-tested Kubernetes diagnostic playbooks and discovers
 //! custom user skills stored in `~/.config/srelens/assistant/skills/*.md`
-//! (and GUI config directory `app.srelens.desktop/assistant/skills/*.md`).
+//! (and GUI config directory `io.github.kubecanopy.desktop/assistant/skills/*.md`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -114,7 +114,7 @@ pub fn candidate_skills_dirs(explicit: Option<&Path>) -> Vec<PathBuf> {
             dirs.push(srelens_dir);
         }
         let desktop_dir = config
-            .join("app.srelens.desktop")
+            .join("io.github.kubecanopy.desktop")
             .join("assistant")
             .join("skills");
         if !dirs.contains(&desktop_dir) {

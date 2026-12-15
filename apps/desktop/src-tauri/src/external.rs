@@ -81,7 +81,7 @@ mod tests {
             "file:///etc/passwd",
             "javascript:alert(1)",
             "data:text/html,<script>alert(1)</script>",
-            "srelens://open",
+            "kubecanopy://open",
             "smb://fileserver/share",
             "mailto:someone@example.com",
         ] {

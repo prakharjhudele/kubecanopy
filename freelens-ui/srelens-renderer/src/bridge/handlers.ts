@@ -336,8 +336,8 @@ export function registerBridgeHandlers(): void {
 
   handleRequest("app-paths", () => {
     const home = "/home/user";
-    const userData = home + "/.config/Freelens";
-    const app = "/opt/freelens";
+    const userData = home + "/.config/KubeCanopy";
+    const app = "/opt/kubecanopy";
     return {
       currentApp: app,
       home,
@@ -345,7 +345,7 @@ export function registerBridgeHandlers(): void {
       userData,
       sessionData: userData,
       temp: "/tmp",
-      exe: app + "/freelens",
+      exe: app + "/kubecanopy",
       module: app + "/resources",
       desktop: home + "/Desktop",
       documents: home + "/Documents",
