@@ -32,6 +32,9 @@ pub fn freelens_open_app_menu<R: Runtime>(window: WebviewWindow<R>) -> Result<()
         .id(MENU_FULLSCREEN)
         .build(app)
         .map_err(|error| error.to_string())?;
+    // Developer Tools is only available in debug builds (or with Tauri's
+    // `devtools` feature); open_devtools does not exist in release builds.
+    #[cfg(any(debug_assertions, feature = "devtools"))]
     let devtools = MenuItemBuilder::new("Toggle Developer Tools")
         .id(MENU_DEVTOOLS)
         .build(app)
@@ -41,13 +44,17 @@ pub fn freelens_open_app_menu<R: Runtime>(window: WebviewWindow<R>) -> Result<()
         .build(app)
         .map_err(|error| error.to_string())?;
 
-    let menu = MenuBuilder::new(app)
+    let builder = MenuBuilder::new(app)
         .item(&back)
         .item(&forward)
         .item(&reload)
         .separator()
-        .item(&fullscreen)
-        .item(&devtools)
+        .item(&fullscreen);
+
+    #[cfg(any(debug_assertions, feature = "devtools"))]
+    let builder = builder.item(&devtools);
+
+    let menu = builder
         .separator()
         .item(&close)
         .build()
@@ -69,7 +76,10 @@ pub fn freelens_open_app_menu<R: Runtime>(window: WebviewWindow<R>) -> Result<()
                 let _ = popup_window.set_fullscreen(!fullscreen);
             }
         }
-        MENU_DEVTOOLS => popup_window.open_devtools(),
+        MENU_DEVTOOLS => {
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            popup_window.open_devtools();
+        }
         MENU_CLOSE => {
             let _ = popup_window.close();
         }
