@@ -158,6 +158,25 @@ describe("forkFetch against the bridge backend", () => {
     expect(banner?.textContent).toContain("exec: executable aws not found");
   });
 
+  it("offers a skip-TLS retry action when certificate verification fails", async () => {
+    handler = async (command) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_get") {
+        throw new Error("ServiceError: client error (Connect): invalid peer certificate: BadSignature");
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch("https://" + id + ".renderer.freelens.app/api-kube/api/v1/nodes");
+
+    expect(res.status).toBe(502);
+    const action = document.querySelector('[data-testid="bridge-error-action"]');
+    expect(action?.textContent).toContain("Skip TLS verification");
+  });
+
   it("reads pod logs once through freelens_pod_logs", async () => {
     handler = async (command, args) => {
       if (command === "invoke_capability") return { contexts: [context] };

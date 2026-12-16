@@ -3,9 +3,10 @@
 //! reachability. Authentication (client certs, tokens, exec plugins) is handled
 //! by kube-rs from the kubeconfig.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::Node;
@@ -20,6 +21,39 @@ use srelens_capability::{Annotations, Capability, CapabilityError};
 
 use crate::client_cache::ClientCache;
 use crate::context_resolve::{is_pinned_context, resolve_context};
+
+/// Cluster contexts whose TLS certificate verification the user opted out of
+/// from the bridge error banner (stored per profile by the renderer).
+static TLS_INSECURE_CONTEXTS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+
+/// Record (or clear) the user's opt-in to skip TLS verification for a context.
+pub fn set_tls_insecure(context: &str, insecure: bool) {
+    let contexts = TLS_INSECURE_CONTEXTS.get_or_init(|| RwLock::new(HashSet::new()));
+    let mut guard = contexts
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if insecure {
+        guard.insert(context.to_string());
+    } else {
+        guard.remove(context);
+    }
+}
+
+fn tls_insecure_enabled(context: &str, pinned_id: Option<&str>) -> bool {
+    let Some(contexts) = TLS_INSECURE_CONTEXTS.get() else {
+        return false;
+    };
+    let guard = contexts
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.contains(context) || pinned_id.is_some_and(|id| guard.contains(id))
+}
+
+fn apply_tls_override(config: &mut Config, context: &str, pinned_id: Option<&str>) {
+    if tls_insecure_enabled(context, pinned_id) {
+        config.accept_invalid_certs = true;
+    }
+}
 
 /// Default per-request timeout budget (connect + list/get/apply), in seconds.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 8;
@@ -531,6 +565,7 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
         .as_ref()
         .map(|target| target.original_name.clone())
         .unwrap_or_else(|| context.to_string());
+    let resolved_pinned_id = resolved.as_ref().and_then(|target| target.pinned_id());
 
     if is_pinned_context(context) {
         let target = resolved.as_ref().expect("checked pinned context");
@@ -546,6 +581,7 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
         .await
         .map_err(|_| "Pinned context configuration is invalid".to_string())?;
         bypass_environment_proxy(&mut config);
+        apply_tls_override(&mut config, context, resolved_pinned_id.as_deref());
         return Ok(config);
     }
     // Prefer the specific file that owns this context: kube-rs merge is "first
@@ -560,6 +596,7 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
             };
             if let Ok(mut config) = Config::from_custom_kubeconfig(kc, &options).await {
                 bypass_environment_proxy(&mut config);
+                apply_tls_override(&mut config, context, resolved_pinned_id.as_deref());
                 return Ok(config);
             }
         }
@@ -575,6 +612,7 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
         .await
         .map_err(|e| crate::error_chain(&e))?;
     bypass_environment_proxy(&mut config);
+    apply_tls_override(&mut config, context, resolved_pinned_id.as_deref());
     Ok(config)
 }
 
@@ -641,6 +679,7 @@ async fn config_for_context_with_bearer(
         .as_ref()
         .map(|target| target.original_name.clone())
         .unwrap_or_else(|| context.to_string());
+    let resolved_pinned_id = resolved.as_ref().and_then(|target| target.pinned_id());
 
     if is_pinned_context(context) {
         let target = resolved.as_ref().expect("checked pinned context");
@@ -657,6 +696,7 @@ async fn config_for_context_with_bearer(
         .await
         .map_err(|_| "Pinned context configuration is invalid".to_string())?;
         bypass_environment_proxy(&mut config);
+        apply_tls_override(&mut config, context, resolved_pinned_id.as_deref());
         return Ok(config);
     }
     if let Some(target) = &resolved {
@@ -669,6 +709,7 @@ async fn config_for_context_with_bearer(
             };
             if let Ok(mut config) = Config::from_custom_kubeconfig(kc, &options).await {
                 bypass_environment_proxy(&mut config);
+                apply_tls_override(&mut config, context, resolved_pinned_id.as_deref());
                 return Ok(config);
             }
         }
@@ -684,6 +725,7 @@ async fn config_for_context_with_bearer(
         .await
         .map_err(|e| crate::error_chain(&e))?;
     bypass_environment_proxy(&mut config);
+    apply_tls_override(&mut config, context, resolved_pinned_id.as_deref());
     Ok(config)
 }
 
@@ -1849,7 +1891,7 @@ mod tests {
 
 #[cfg(test)]
 mod proxy_bypass_tests {
-    use super::{is_loopback_host, no_proxy_bypasses};
+    use super::*;
 
     #[test]
     fn loopback_hosts_are_detected() {
@@ -1874,5 +1916,29 @@ mod proxy_bypass_tests {
         assert!(!no_proxy_bypasses("cluster.local", None, raw));
         assert!(!no_proxy_bypasses("other.example.com", None, raw));
         assert!(no_proxy_bypasses("10.0.0.0", None, raw));
+    }
+
+    #[tokio::test]
+    async fn tls_insecure_override_marks_context_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("tls.yaml");
+        let yaml = "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: {server: https://tls.example:6443}\ncontexts:\n- name: tls-ctx\n  context: {cluster: c, user: u}\nusers:\n- name: u\n  user: {}\n";
+        std::fs::write(&source, yaml).unwrap();
+        let pinned = resolve_context(&[source.clone()], "tls-ctx")
+            .unwrap()
+            .pinned_id()
+            .unwrap();
+
+        set_tls_insecure(&pinned, true);
+        let config = config_for_context(&[source.clone()], &pinned).await.unwrap();
+        assert!(config.accept_invalid_certs);
+        let bearer = config_for_context_with_bearer(&[source.clone()], &pinned, "tok")
+            .await
+            .unwrap();
+        assert!(bearer.accept_invalid_certs);
+
+        set_tls_insecure(&pinned, false);
+        let config = config_for_context(&[source], &pinned).await.unwrap();
+        assert!(!config.accept_invalid_certs);
     }
 }

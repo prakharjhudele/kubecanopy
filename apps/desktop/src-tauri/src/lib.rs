@@ -558,6 +558,7 @@ pub fn run() {
             bridge::invoke_package_capability,
             start_resource_watch,
             stop_watch,
+            freelens_bridge::freelens_set_tls_insecure,
             freelens_bridge::freelens_kube_get,
             freelens_bridge::freelens_kube_watch,
             freelens_bridge::freelens_kube_watch_stop,

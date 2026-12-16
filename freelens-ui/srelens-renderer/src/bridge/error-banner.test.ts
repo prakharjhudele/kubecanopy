@@ -39,6 +39,20 @@ describe("bridge error banner", () => {
     expect(document.querySelector('[data-testid="bridge-error-banner"]')).toBeNull();
   });
 
+  it("renders and runs an action such as the TLS opt-out retry", async () => {
+    const run = vi.fn().mockResolvedValue(undefined);
+    reportBridgeError("GET /api/v1/nodes failed", "invalid peer certificate: BadSignature", {
+      label: "Skip TLS verification & retry (insecure)",
+      run,
+    });
+
+    const actionButton = document.querySelector('[data-testid="bridge-error-action"]') as HTMLButtonElement;
+    expect(actionButton.textContent).toBe("Skip TLS verification & retry (insecure)");
+    actionButton.click();
+    await Promise.resolve();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("copies all error details to the clipboard", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(globalThis.navigator, "clipboard", { value: { writeText }, configurable: true });

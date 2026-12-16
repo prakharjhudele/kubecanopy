@@ -112,6 +112,14 @@ fn validate_api_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Opt-in TLS-verification bypass for one cluster context, toggled from the
+/// bridge error banner when the user accepts connecting despite a certificate
+/// verification error (the preference is persisted by the renderer).
+#[tauri::command]
+pub fn freelens_set_tls_insecure(context: String, insecure: bool) {
+    srelens_kube::connect::set_tls_insecure(&context, insecure);
+}
+
 /// Reads one Kubernetes API path (list or single object) with the srelens
 /// client cache. Read-only: anything with side effects is refused.
 #[tauri::command]

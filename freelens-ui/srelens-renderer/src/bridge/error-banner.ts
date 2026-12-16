@@ -4,11 +4,17 @@
 // devtools. Showing the Kubernetes/bridge error text in the page makes the
 // actual cause visible (and copyable for a bug report).
 
+export interface BridgeErrorAction {
+  label: string;
+  run: () => void | Promise<void>;
+}
+
 export interface BridgeErrorEntry {
   key: string;
   title: string;
   detail: string;
   count: number;
+  action?: BridgeErrorAction;
 }
 
 const errors: BridgeErrorEntry[] = [];
@@ -92,19 +98,41 @@ function render(): void {
     detail.style.cssText = "color:#fecaca;white-space:pre-wrap;word-break:break-word;user-select:text;";
     detail.textContent = entry.detail;
     row.append(title, detail);
+
+    if (entry.action) {
+      const action = entry.action;
+      const actionButton = button(action.label, action.label, () => {
+        actionButton.disabled = true;
+        actionButton.style.opacity = "0.6";
+        Promise.resolve(action.run()).catch((error) => {
+          console.error("[bridge] error action failed", error);
+          actionButton.disabled = false;
+          actionButton.style.opacity = "1";
+        });
+      });
+      actionButton.setAttribute("data-testid", "bridge-error-action");
+      actionButton.style.marginTop = "6px";
+      actionButton.style.fontWeight = "600";
+      actionButton.style.background = "#7f1d1d";
+      actionButton.style.color = "#fff";
+      actionButton.style.borderColor = "#fca5a5";
+      row.appendChild(actionButton);
+    }
+
     banner.appendChild(row);
   }
 }
 
-export function reportBridgeError(title: string, detail: string): void {
+export function reportBridgeError(title: string, detail: string, action?: BridgeErrorAction): void {
   if (typeof document === "undefined") return;
   const key = title + "\n" + detail;
   const existing = errors.find((entry) => entry.key === key);
 
   if (existing) {
     existing.count += 1;
+    if (action) existing.action = action;
   } else {
-    errors.push({ key, title, detail, count: 1 });
+    errors.push({ key, title, detail, count: 1, action });
     while (errors.length > 3) errors.shift();
   }
 

@@ -2,6 +2,7 @@ import { invokeCapability } from "./backend";
 import { clusterIdForContextKey } from "./cluster-id";
 import { reportBridgeError } from "./error-banner";
 import { getSyncedKubeconfigFiles } from "./kubeconfig-sync";
+import { applyClusterTlsOverrides } from "./tls-override";
 
 /** Subset of srelens k8s.listContexts' ContextDto the bridge uses. */
 export interface ContextDto {
@@ -56,6 +57,9 @@ export async function listContexts(refresh = false): Promise<ContextDto[]> {
   try {
     const result = await inflight.promise;
 
+    // Make sure Rust knows which contexts opted out of TLS verification
+    // before the caller sends any cluster request.
+    await applyClusterTlsOverrides(result.contexts);
     return result.contexts;
   } catch (error) {
     console.warn("[bridge] k8s.listContexts failed", error);

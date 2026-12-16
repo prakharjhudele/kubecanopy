@@ -78,7 +78,11 @@ dismissible banner in the affected page and logs it to
 `globalThis.__KUBECANOPY_BRIDGE_ERRORS__`, so a failed list or watch is not
 mistaken for an empty cluster. As kubectl does, cluster connections bypass an
 `HTTPS_PROXY` from the environment for loopback and `NO_PROXY` destinations;
-an explicit kubeconfig `proxy-url` is still honored.
+an explicit kubeconfig `proxy-url` is still honored. When the error is a TLS
+certificate verification failure (for example `BadSignature` or
+`UnknownIssuer`), the banner offers an explicit, per-cluster "Skip TLS
+verification & retry (insecure)" action; the preference is stored in
+`localStorage` and applied in Rust for that context only.
 
 | Tauri command | Purpose | Renderer mapping |
 | --- | --- | --- |
