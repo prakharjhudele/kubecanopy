@@ -64,6 +64,7 @@ describe("forkFetch against the bridge backend", () => {
 
   beforeEach(() => {
     vi.resetModules();
+    document.body.innerHTML = "";
     calls = [];
     handler = async (command, args) => {
       if (command === "invoke_capability" && args?.id === "k8s.listContexts") {
@@ -126,6 +127,34 @@ describe("forkFetch against the bridge backend", () => {
 
     expect(res.status).toBe(403);
     await expect(res.json()).resolves.toMatchObject({ reason: "Forbidden" });
+
+    // The failure is not swallowed into a silent blank view: the banner shows
+    // the Kubernetes message in the page.
+    const banner = document.querySelector('[data-testid="bridge-error-banner"]');
+    expect(banner?.textContent).toContain("GET /api/v1/pods failed (HTTP 403)");
+    expect(banner?.textContent).toContain("pods is forbidden");
+    const { currentBridgeErrors } = await import("./error-banner");
+    expect(currentBridgeErrors()).toHaveLength(1);
+  });
+
+  it("shows thrown bridge errors (e.g. credential/exec failures) in the banner", async () => {
+    handler = async (command) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_get") {
+        throw new Error("exec: executable aws not found");
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch("https://" + id + ".renderer.freelens.app/api-kube/api/v1/nodes");
+
+    expect(res.status).toBe(502);
+    const banner = document.querySelector('[data-testid="bridge-error-banner"]');
+    expect(banner?.textContent).toContain("GET /api/v1/nodes failed");
+    expect(banner?.textContent).toContain("exec: executable aws not found");
   });
 
   it("reads pod logs once through freelens_pod_logs", async () => {

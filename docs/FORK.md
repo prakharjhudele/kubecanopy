@@ -72,6 +72,11 @@ the layer underneath it, which in Freelens is Electron's main process plus
 All cluster commands use srelens's shared `ClientCache` (the same kubeconfig
 credentials, exec plugins and OIDC handling every capability uses).
 
+When a cluster request or kubeconfig lookup fails, the bridge shows the error
+(status, path and Kubernetes/bridge message) in a dismissible banner in the
+affected page and logs it to `globalThis.__KUBECANOPY_BRIDGE_ERRORS__`, so a
+failed list or watch is not mistaken for an empty cluster.
+
 | Tauri command | Purpose | Renderer mapping |
 | --- | --- | --- |
 | `freelens_kube_get` | `GET` any `/api/…` or `/apis/…` path (list or single object); non-2xx answers come back as `{status, body}` Kubernetes `Status` objects | Any non-watch, non-log `/api-kube` GET, including `…/scale` |

@@ -14,6 +14,7 @@ import {
   listContexts,
   type ContextDto,
 } from "./contexts";
+import { reportBridgeError } from "./error-banner";
 import { registerHelmBridgeHandlers } from "./helm-ipc";
 import { emitFromHost, handleMessage, handleMessagePrefix, handleRequest } from "./ipc";
 import { syncEntriesFromModel } from "./kubeconfig-sync";
@@ -235,6 +236,7 @@ async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState
     resourcesToShow = knownResources.map(formatKubeApiResource);
   } catch (error) {
     console.warn("[bridge] k8s.listApiKinds failed; cluster connected without resource discovery", error);
+    reportBridgeError("Cluster discovery failed", "k8s.listApiKinds: " + bridgeErrorMessage(error));
   }
 
   return {

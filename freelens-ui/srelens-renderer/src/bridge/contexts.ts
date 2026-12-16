@@ -1,5 +1,6 @@
 import { invokeCapability } from "./backend";
 import { clusterIdForContextKey } from "./cluster-id";
+import { reportBridgeError } from "./error-banner";
 import { getSyncedKubeconfigFiles } from "./kubeconfig-sync";
 
 /** Subset of srelens k8s.listContexts' ContextDto the bridge uses. */
@@ -58,6 +59,10 @@ export async function listContexts(refresh = false): Promise<ContextDto[]> {
     return result.contexts;
   } catch (error) {
     console.warn("[bridge] k8s.listContexts failed", error);
+    reportBridgeError(
+      "Kubeconfig discovery failed",
+      error instanceof Error ? error.message : typeof error === "string" ? error : JSON.stringify(error),
+    );
     return [];
   }
 }

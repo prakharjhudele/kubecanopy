@@ -51,7 +51,9 @@ dirs = "6"
 # Appearance pane's window opacity needs something to show through. It must
 # agree with `app.macOSPrivateApi` in tauri.conf.json: tauri-build fails the
 # build when one is set without the other. A no-op off macOS.
-tauri = { version = "2.11.3", features = ["macos-private-api"] }
+# `devtools` keeps the hamburger's Toggle Developer Tools item available in
+# release builds too, so console/network diagnostics work without a rebuild.
+tauri = { version = "2.11.3", features = ["macos-private-api", "devtools"] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

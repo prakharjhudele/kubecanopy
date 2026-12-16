@@ -15,6 +15,7 @@
 
 import { invokeCapability } from "./backend";
 import { backendContext, contextForClusterId, type ContextDto } from "./contexts";
+import { reportBridgeError } from "./error-banner";
 import { kubeMutationRequest } from "./mutations";
 import { proxyApiRequest } from "./proxy-api";
 import { errorText, jsonResponse, statusFailure } from "./responses";
@@ -105,6 +106,10 @@ async function logsRequest(
     try {
       const answer = await invokeCommand<PodLogsAnswer>("freelens_pod_logs", logArgs);
       if (answer.status !== 200) {
+        reportBridgeError(
+          "GET " + url.pathname + " failed (HTTP " + answer.status + ")",
+          answer.text || "pod logs request failed",
+        );
         return statusFailure(answer.status, answer.text || "pod logs request failed");
       }
       return new Response(answer.text ?? "", {
@@ -190,6 +195,7 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
         if (finished) return;
         finished = true;
         close();
+        reportBridgeError("WATCH " + apiPath + " failed", message);
         try {
           controller.error(new Error(message));
         } catch {
@@ -232,12 +238,29 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
   });
 }
 
+function kubeFailureDetail(body: unknown, fallback: string): string {
+  if (body && typeof body === "object") {
+    const record = body as { message?: unknown; reason?: unknown };
+    const message = typeof record.message === "string" ? record.message : undefined;
+    const reason = typeof record.reason === "string" ? record.reason : undefined;
+    if (message && reason && !message.toLowerCase().includes(reason.toLowerCase())) {
+      return reason + ": " + message;
+    }
+    if (message) return message;
+    if (reason) return reason;
+  }
+  return fallback;
+}
+
 async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetchInit): Promise<Response> {
   const method = (init?.method ?? "GET").toUpperCase();
   debugLog(method, url.pathname + url.search);
 
   const ctx = await contextForClusterId(target.clusterId);
   if (!ctx) {
+    const detail =
+      "The kubeconfig context for cluster " + target.clusterId + " is not in the current context list.";
+    reportBridgeError(method + " " + target.apiPath + " failed", detail);
     return statusFailure(404, "Unknown cluster: " + target.clusterId);
   }
 
@@ -265,8 +288,15 @@ async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetch
       context: backendContext(ctx),
       path: target.apiPath,
     });
+    if (result.status >= 400) {
+      reportBridgeError(
+        method + " " + kubePathname + " failed (HTTP " + result.status + ")",
+        kubeFailureDetail(result.body, "HTTP " + result.status),
+      );
+    }
     return jsonResponse(result.status, result.body);
   } catch (error) {
+    reportBridgeError(method + " " + kubePathname + " failed", errorText(error));
     return statusFailure(502, errorText(error));
   }
 }
@@ -289,7 +319,13 @@ export async function forkFetch(input: string | URL, init?: BridgeFetchInit): Pr
   if (proxyClusterId) {
     if (url.pathname.startsWith("/api/")) {
       const ctx = await contextForClusterId(proxyClusterId);
-      if (!ctx) return statusFailure(404, "Unknown cluster: " + proxyClusterId);
+      if (!ctx) {
+        reportBridgeError(
+          (init?.method ?? "GET").toUpperCase() + " " + url.pathname + " failed",
+          "The kubeconfig context for cluster " + proxyClusterId + " is not in the current context list.",
+        );
+        return statusFailure(404, "Unknown cluster: " + proxyClusterId);
+      }
       debugLog((init?.method ?? "GET").toUpperCase(), url.pathname + url.search);
       return proxyApiRequest(proxyClusterId, ctx, url, init);
     }
