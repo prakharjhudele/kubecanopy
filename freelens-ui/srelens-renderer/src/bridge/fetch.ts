@@ -108,7 +108,7 @@ async function logsRequest(
       if (answer.status !== 200) {
         reportBridgeError(
           "GET " + url.pathname + " failed (HTTP " + answer.status + ")",
-          answer.text || "pod logs request failed",
+          serverPrefix(ctx.server) + (answer.text || "pod logs request failed"),
         );
         return statusFailure(answer.status, answer.text || "pod logs request failed");
       }
@@ -195,7 +195,7 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
         if (finished) return;
         finished = true;
         close();
-        reportBridgeError("WATCH " + apiPath + " failed", message);
+        reportBridgeError("WATCH " + apiPath + " failed", serverPrefix(ctx.server) + message);
         try {
           controller.error(new Error(message));
         } catch {
@@ -236,6 +236,10 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
     status: 200,
     headers: { "content-type": "application/json" },
   });
+}
+
+function serverPrefix(server: string | undefined): string {
+  return server ? "Server " + server + " — " : "";
 }
 
 function kubeFailureDetail(body: unknown, fallback: string): string {
@@ -291,12 +295,15 @@ async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetch
     if (result.status >= 400) {
       reportBridgeError(
         method + " " + kubePathname + " failed (HTTP " + result.status + ")",
-        kubeFailureDetail(result.body, "HTTP " + result.status),
+        serverPrefix(ctx.server) + kubeFailureDetail(result.body, "HTTP " + result.status),
       );
     }
     return jsonResponse(result.status, result.body);
   } catch (error) {
-    reportBridgeError(method + " " + kubePathname + " failed", errorText(error));
+    reportBridgeError(
+      method + " " + kubePathname + " failed",
+      serverPrefix(ctx.server) + errorText(error),
+    );
     return statusFailure(502, errorText(error));
   }
 }

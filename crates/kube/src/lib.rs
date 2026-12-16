@@ -1,6 +1,24 @@
 pub use k8s_openapi;
 pub use kube;
 
+/// Render an error together with every cause in its `source()` chain,
+/// skipping causes whose text is already in the message. kube/tower/hyper
+/// only Display their outer layer (for example `client error (Connect)`),
+/// hiding whether the connection failed in DNS, TCP, TLS, or a proxy.
+pub fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut out = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !text.is_empty() && !out.contains(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        source = cause.source();
+    }
+    out
+}
+
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::Timestamp;
 use kube::core::NamespaceResourceScope;
@@ -194,3 +212,40 @@ pub mod why_not_ready;
 pub mod why_pending;
 pub mod workloads;
 pub mod workload_images;
+
+#[cfg(test)]
+mod error_chain_tests {
+    use super::error_chain;
+    use std::fmt;
+
+    #[derive(Debug)]
+    struct Nested(&'static str, Option<Box<Nested>>);
+
+    impl fmt::Display for Nested {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Nested {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|cause| cause as _)
+        }
+    }
+
+    #[test]
+    fn error_chain_appends_every_unique_cause() {
+        let error = Nested(
+            "ServiceError: client error (Connect)",
+            Some(Box::new(Nested(
+                "client error (Connect)",
+                Some(Box::new(Nested("tcp connect error: Connection refused", None))),
+            ))),
+        );
+
+        assert_eq!(
+            error_chain(&error),
+            "ServiceError: client error (Connect): tcp connect error: Connection refused"
+        );
+    }
+}

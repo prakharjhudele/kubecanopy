@@ -88,7 +88,7 @@ fn kube_error_response(error: kube::Error) -> Result<KubeResponse, String> {
                 "code": response.code,
             }),
         }),
-        other => Err(other.to_string()),
+        other => Err(srelens_kube::error_chain(&other)),
     }
 }
 
@@ -329,7 +329,10 @@ pub async fn freelens_kube_watch(
                     json!({ "type": "DELETED", "object": serde_json::to_value(&object).unwrap_or(Value::Null) })
                 }
                 Err(error) => {
-                    let _ = on_event.send(json!({ "type": "ERROR", "message": error.to_string() }));
+                    let _ = on_event.send(json!({
+                        "type": "ERROR",
+                        "message": srelens_kube::error_chain(&error)
+                    }));
                     break;
                 }
             };
@@ -397,7 +400,7 @@ pub async fn freelens_pod_logs(
             status: response.code,
             text: response.message,
         }),
-        Err(other) => Err(other.to_string()),
+        Err(other) => Err(srelens_kube::error_chain(&other)),
     }
 }
 
@@ -436,7 +439,7 @@ pub async fn freelens_kube_logs(
     let stream = api
         .log_stream(&pod, &params)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| srelens_kube::error_chain(&e))?;
 
     let handle = tauri::async_runtime::spawn(async move {
         // kube's log stream is a futures AsyncBufRead; read what the API
@@ -461,7 +464,10 @@ pub async fn freelens_kube_logs(
                     }
                 }
                 Err(error) => {
-                    let _ = on_event.send(json!({ "kind": "error", "message": error.to_string() }));
+                    let _ = on_event.send(json!({
+                        "kind": "error",
+                        "message": srelens_kube::error_chain(&error)
+                    }));
                     break;
                 }
             }

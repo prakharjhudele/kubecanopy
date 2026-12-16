@@ -236,7 +236,10 @@ async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState
     resourcesToShow = knownResources.map(formatKubeApiResource);
   } catch (error) {
     console.warn("[bridge] k8s.listApiKinds failed; cluster connected without resource discovery", error);
-    reportBridgeError("Cluster discovery failed", "k8s.listApiKinds: " + bridgeErrorMessage(error));
+    reportBridgeError(
+      "Cluster discovery failed",
+      (ctx.server ? "Server " + ctx.server + " — " : "") + "k8s.listApiKinds: " + bridgeErrorMessage(error),
+    );
   }
 
   return {

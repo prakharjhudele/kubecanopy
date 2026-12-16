@@ -73,9 +73,12 @@ All cluster commands use srelens's shared `ClientCache` (the same kubeconfig
 credentials, exec plugins and OIDC handling every capability uses).
 
 When a cluster request or kubeconfig lookup fails, the bridge shows the error
-(status, path and Kubernetes/bridge message) in a dismissible banner in the
-affected page and logs it to `globalThis.__KUBECANOPY_BRIDGE_ERRORS__`, so a
-failed list or watch is not mistaken for an empty cluster.
+(status, path, server URL and the full Kubernetes/bridge cause chain) in a
+dismissible banner in the affected page and logs it to
+`globalThis.__KUBECANOPY_BRIDGE_ERRORS__`, so a failed list or watch is not
+mistaken for an empty cluster. As kubectl does, cluster connections bypass an
+`HTTPS_PROXY` from the environment for loopback and `NO_PROXY` destinations;
+an explicit kubeconfig `proxy-url` is still honored.
 
 | Tauri command | Purpose | Renderer mapping |
 | --- | --- | --- |

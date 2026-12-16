@@ -408,6 +408,118 @@ pub fn write_single_context_kubeconfig(
 /// it back to the exact file + in-file name that owns it, so duplicate-named
 /// contexts across merged files each connect to their own cluster and user
 /// instead of always resolving to the first.
+/// Whether `host` is a loopback destination, which (like Go's net/http and
+/// kubectl) never goes through an environment proxy.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+fn split_host_port(entry: &str) -> (&str, Option<u16>) {
+    let entry = entry.trim();
+    if let Some(rest) = entry.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((host, tail)) => (
+                host,
+                tail.strip_prefix(':').and_then(|port| port.parse().ok()),
+            ),
+            None => (entry, None),
+        };
+    }
+    match entry.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') && !port.is_empty() => {
+            match port.parse::<u16>() {
+                Ok(parsed) => (host, Some(parsed)),
+                Err(_) => (entry, None),
+            }
+        }
+        _ => (entry, None),
+    }
+}
+
+fn no_proxy_bypasses(host: &str, port: Option<u16>, raw: &str) -> bool {
+    let host = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    for entry in raw.split(',') {
+        let entry = entry.trim().to_ascii_lowercase();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        let (pattern, only_port) = split_host_port(&entry);
+        if let Some(only_port) = only_port {
+            if Some(only_port) != port {
+                continue;
+            }
+        }
+        let pattern = pattern.trim_start_matches('.');
+        let pattern = pattern.trim_matches(|c| c == '[' || c == ']');
+        if pattern.is_empty() {
+            continue;
+        }
+        if host == pattern || host.ends_with(&format!(".{pattern}")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// kube-rs applies `HTTPS_PROXY`/`https_proxy` to every cluster URL and ignores
+/// `NO_PROXY` (and does not exempt loopback), unlike kubectl/Go. That makes
+/// connections fail with an opaque `client error (Connect)` whenever a proxy is
+/// configured in the environment but not meant for the cluster. Clear an
+/// environment proxy for loopback and `NO_PROXY` destinations; a `proxy-url`
+/// written in the kubeconfig itself is kept.
+fn bypass_environment_proxy(config: &mut Config) {
+    let Some(proxy_url) = config.proxy_url.clone() else {
+        return;
+    };
+    let Some(env_proxy) = std::env::var("HTTPS_PROXY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("https_proxy")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+    else {
+        return;
+    };
+    let env_uri: Option<http::Uri> = env_proxy.trim().parse().ok();
+    if env_uri.as_ref() != Some(&proxy_url) {
+        return;
+    }
+    let host = config.cluster_url.host().unwrap_or("").to_string();
+    let port = config.cluster_url.port_u16();
+    if is_loopback_host(&host) {
+        config.proxy_url = None;
+        return;
+    }
+    let no_proxy = std::env::var("NO_PROXY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("no_proxy")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        });
+    if let Some(no_proxy) = no_proxy {
+        if no_proxy_bypasses(&host, port, &no_proxy) {
+            config.proxy_url = None;
+        }
+    }
+}
+
 pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Result<Config, String> {
     let resolved = resolve_context(paths, context);
     if is_pinned_context(context) && resolved.is_none() {
@@ -424,7 +536,7 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
         let target = resolved.as_ref().expect("checked pinned context");
         let kc = Kubeconfig::read_from(&target.source)
             .map_err(|_| "Pinned kubeconfig could not be read".to_string())?;
-        return Config::from_custom_kubeconfig(
+        let mut config = Config::from_custom_kubeconfig(
             kc,
             &KubeConfigOptions {
                 context: Some(target.original_name.clone()),
@@ -432,7 +544,9 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
             },
         )
         .await
-        .map_err(|_| "Pinned context configuration is invalid".to_string());
+        .map_err(|_| "Pinned context configuration is invalid".to_string())?;
+        bypass_environment_proxy(&mut config);
+        return Ok(config);
     }
     // Prefer the specific file that owns this context: kube-rs merge is "first
     // file wins" by name, so a same-named cluster/user in another merged file
@@ -444,7 +558,8 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
                 cluster: None,
                 user: None,
             };
-            if let Ok(config) = Config::from_custom_kubeconfig(kc, &options).await {
+            if let Ok(mut config) = Config::from_custom_kubeconfig(kc, &options).await {
+                bypass_environment_proxy(&mut config);
                 return Ok(config);
             }
         }
@@ -456,9 +571,11 @@ pub(crate) async fn config_for_context(paths: &[PathBuf], context: &str) -> Resu
         cluster: None,
         user: None,
     };
-    Config::from_custom_kubeconfig(kubeconfig, &options)
+    let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::error_chain(&e))?;
+    bypass_environment_proxy(&mut config);
+    Ok(config)
 }
 
 pub(crate) async fn build_client(paths: &[PathBuf], context: &str) -> Result<Client, String> {
@@ -483,7 +600,7 @@ pub(crate) async fn build_client(paths: &[PathBuf], context: &str) -> Result<Cli
             let path = std::env::var("PATH").unwrap_or_default();
             format!("exec plugin '{cmd}' was not found on srelens's PATH ({path}): {e}")
         }
-        _ => e.to_string(),
+        _ => crate::error_chain(&e),
     })
 }
 
@@ -530,7 +647,7 @@ async fn config_for_context_with_bearer(
         let mut kc = Kubeconfig::read_from(&target.source)
             .map_err(|_| "Pinned kubeconfig could not be read".to_string())?;
         set_context_bearer(&mut kc, &target.original_name, bearer);
-        return Config::from_custom_kubeconfig(
+        let mut config = Config::from_custom_kubeconfig(
             kc,
             &KubeConfigOptions {
                 context: Some(target.original_name.clone()),
@@ -538,7 +655,9 @@ async fn config_for_context_with_bearer(
             },
         )
         .await
-        .map_err(|_| "Pinned context configuration is invalid".to_string());
+        .map_err(|_| "Pinned context configuration is invalid".to_string())?;
+        bypass_environment_proxy(&mut config);
+        return Ok(config);
     }
     if let Some(target) = &resolved {
         if let Ok(mut kc) = Kubeconfig::read_from(&target.source) {
@@ -548,7 +667,8 @@ async fn config_for_context_with_bearer(
                 cluster: None,
                 user: None,
             };
-            if let Ok(config) = Config::from_custom_kubeconfig(kc, &options).await {
+            if let Ok(mut config) = Config::from_custom_kubeconfig(kc, &options).await {
+                bypass_environment_proxy(&mut config);
                 return Ok(config);
             }
         }
@@ -560,9 +680,11 @@ async fn config_for_context_with_bearer(
         cluster: None,
         user: None,
     };
-    Config::from_custom_kubeconfig(kubeconfig, &options)
+    let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::error_chain(&e))?;
+    bypass_environment_proxy(&mut config);
+    Ok(config)
 }
 
 /// Build a client for `context` authenticating with a static Bearer token.
@@ -572,7 +694,7 @@ pub async fn build_client_with_bearer(
     bearer: &str,
 ) -> Result<Client, String> {
     let config = config_for_context_with_bearer(paths, context, bearer).await?;
-    Client::try_from(config).map_err(|e| e.to_string())
+    Client::try_from(config).map_err(|e| crate::error_chain(&e))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1722,5 +1844,35 @@ mod tests {
             let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(file_mode, 0o600, "file mode must be 0600");
         }
+    }
+}
+
+#[cfg(test)]
+mod proxy_bypass_tests {
+    use super::{is_loopback_host, no_proxy_bypasses};
+
+    #[test]
+    fn loopback_hosts_are_detected() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("api.localhost"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.0.0.12"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("10.0.0.1"));
+        assert!(!is_loopback_host("cluster.example.com"));
+    }
+
+    #[test]
+    fn no_proxy_entries_match_hosts_ports_and_suffixes() {
+        let raw = "localhost, .svc.cluster.local, api.example.com:6443, 10.0.0.0";
+        assert!(no_proxy_bypasses("irrelevant.invalid", None, "*"));
+        assert!(no_proxy_bypasses("api.example.com", Some(6443), raw));
+        assert!(!no_proxy_bypasses("api.example.com", Some(443), raw));
+        assert!(no_proxy_bypasses("metrics.svc.cluster.local", None, raw));
+        assert!(no_proxy_bypasses("svc.cluster.local", None, raw));
+        assert!(!no_proxy_bypasses("cluster.local", None, raw));
+        assert!(!no_proxy_bypasses("other.example.com", None, raw));
+        assert!(no_proxy_bypasses("10.0.0.0", None, raw));
     }
 }

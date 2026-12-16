@@ -132,6 +132,7 @@ describe("forkFetch against the bridge backend", () => {
     // the Kubernetes message in the page.
     const banner = document.querySelector('[data-testid="bridge-error-banner"]');
     expect(banner?.textContent).toContain("GET /api/v1/pods failed (HTTP 403)");
+    expect(banner?.textContent).toContain("Server https://demo.example");
     expect(banner?.textContent).toContain("pods is forbidden");
     const { currentBridgeErrors } = await import("./error-banner");
     expect(currentBridgeErrors()).toHaveLength(1);

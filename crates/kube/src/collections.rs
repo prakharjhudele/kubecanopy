@@ -857,7 +857,7 @@ pub fn list_api_kinds_capability(cache: std::sync::Arc<crate::client_cache::Clie
                 let discovery = tokio::time::timeout(crate::connect::request_timeout(), kube::Discovery::new(client).run())
                     .await
                     .map_err(|_| CapabilityError::Handler("API discovery timed out".into()))?
-                    .map_err(|e| CapabilityError::Handler(e.to_string()))?;
+                    .map_err(|e| CapabilityError::Handler(crate::error_chain(&e)))?;
                 Ok(ListApiKindsOut { kinds: api_kinds(&discovery) })
             }
         },
