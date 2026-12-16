@@ -53,7 +53,9 @@ the layer underneath it, which in Freelens is Electron's main process plus
 - **Catalog**: `catalog:init` publishes `catalog:items` with one
   `KubernetesCluster` entity per kubeconfig context.
 - **Cluster lifecycle**: `activate-cluster` discovers the cluster's listable
-  kinds via `k8s.listApiKinds`, fills `knownResources`/`resourcesToShow` and
+  kinds via `k8s.listApiKinds` (aggregated discovery first, two requests;
+  classic per-group discovery as a fallback with a larger budget), fills
+  `knownResources`/`resourcesToShow` and
   broadcasts `cluster-state-sync` (state is persisted in `localStorage` so
   cluster iframes see it through `initial-cluster-state-sync`);
   `deactivate-cluster` disconnects.

@@ -854,14 +854,61 @@ pub fn list_api_kinds_capability(cache: std::sync::Arc<crate::client_cache::Clie
             let cache = cache.clone();
             async move {
                 let client = cache.get(&input.context).await.map_err(CapabilityError::Handler)?;
-                let discovery = tokio::time::timeout(crate::connect::request_timeout(), kube::Discovery::new(client).run())
-                    .await
-                    .map_err(|_| CapabilityError::Handler("API discovery timed out".into()))?
-                    .map_err(|e| CapabilityError::Handler(crate::error_chain(&e)))?;
+                let discovery = discover(&client).await?;
                 Ok(ListApiKindsOut { kinds: api_kinds(&discovery) })
             }
         },
     )
+}
+
+/// Discovery over the cluster's API. Prefer aggregated discovery (2 requests,
+/// Kubernetes 1.30+): the classic algorithm issues one request per API group
+/// sequentially (N+2 total), which on a cluster with many CRDs or a slow link
+/// easily exceeded the per-request timeout even though each individual
+/// request answered in time. Fall back to classic discovery for servers
+/// without aggregated discovery, with a budget sized for its many requests.
+async fn discover(client: &kube::Client) -> Result<kube::Discovery, CapabilityError> {
+    let per_request = crate::connect::request_timeout();
+    let aggregated_budget = per_request
+        .saturating_mul(2)
+        .max(std::time::Duration::from_secs(15));
+    let classic_budget = per_request
+        .saturating_mul(8)
+        .max(std::time::Duration::from_secs(60));
+
+    let aggregated =
+        tokio::time::timeout(aggregated_budget, kube::Discovery::new(client.clone()).run_aggregated())
+            .await;
+
+    match aggregated {
+        Ok(Ok(discovery)) => Ok(discovery),
+        aggregated_failure => {
+            let classic = tokio::time::timeout(classic_budget, kube::Discovery::new(client.clone()).run())
+                .await;
+            match classic {
+                Ok(Ok(discovery)) => Ok(discovery),
+                Ok(Err(error)) => {
+                    let mut message = format!("API discovery failed: {}", crate::error_chain(&error));
+                    match aggregated_failure {
+                        Ok(Err(aggregated_error)) => message.push_str(&format!(
+                            " (aggregated discovery: {})",
+                            crate::error_chain(&aggregated_error)
+                        )),
+                        Err(_) => message.push_str(&format!(
+                            " (aggregated discovery timed out after {}s)",
+                            aggregated_budget.as_secs()
+                        )),
+                        Ok(Ok(_)) => {}
+                    }
+                    Err(CapabilityError::Handler(message))
+                }
+                Err(_) => Err(CapabilityError::Handler(format!(
+                    "API discovery timed out: classic discovery did not finish within {}s",
+                    classic_budget.as_secs()
+                ))),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1346,5 +1393,245 @@ mod tests {
         .unwrap();
         assert_eq!(out["problems"][0]["field"], "patterns");
         assert_eq!(out["problems"][0]["index"], 0);
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use crate::client_cache::ClientCache;
+    use serde_json::{json, Value};
+    use srelens_capability::Registry;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct FakeDiscovery {
+        addr: std::net::SocketAddr,
+        seen: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    fn status_json(code: u16, reason: &str) -> String {
+        json!({
+            "kind": "Status",
+            "apiVersion": "v1",
+            "metadata": {},
+            "status": "Failure",
+            "message": reason,
+            "reason": reason,
+            "code": code
+        })
+        .to_string()
+    }
+
+    async fn fake_discovery_server(aggregated_ok: bool) -> FakeDiscovery {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_task = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = seen_task.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .to_string();
+                    let accept = req
+                        .lines()
+                        .find(|line| line.to_ascii_lowercase().starts_with("accept:"))
+                        .unwrap_or("")
+                        .to_string();
+                    seen.lock().unwrap().push((path.clone(), accept.clone()));
+
+                    let aggregated = accept.contains("apidiscovery.k8s.io");
+                    let (status, body) = if aggregated {
+                        if !aggregated_ok {
+                            (406, status_json(406, "NotAcceptable"))
+                        } else {
+                            match path.as_str() {
+                                "/apis" => (
+                                    200,
+                                    json!({
+                                        "apiVersion": "apidiscovery.k8s.io/v2",
+                                        "kind": "APIGroupDiscoveryList",
+                                        "metadata": {},
+                                        "items": [{
+                                            "metadata": { "name": "apps" },
+                                            "versions": [{
+                                                "version": "v1",
+                                                "freshness": "Current",
+                                                "resources": [{
+                                                    "resource": "deployments",
+                                                    "responseKind": { "group": "apps", "version": "v1", "kind": "Deployment" },
+                                                    "scope": "Namespaced",
+                                                    "verbs": ["get", "list", "watch"]
+                                                }]
+                                            }]
+                                        }]
+                                    })
+                                    .to_string(),
+                                ),
+                                "/api" => (
+                                    200,
+                                    json!({
+                                        "apiVersion": "apidiscovery.k8s.io/v2",
+                                        "kind": "APIGroupDiscoveryList",
+                                        "metadata": {},
+                                        "items": [{
+                                            "metadata": { "name": "" },
+                                            "versions": [{
+                                                "version": "v1",
+                                                "freshness": "Current",
+                                                "resources": [
+                                                    {
+                                                        "resource": "pods",
+                                                        "responseKind": { "group": "", "version": "v1", "kind": "Pod" },
+                                                        "scope": "Namespaced",
+                                                        "verbs": ["list", "watch"]
+                                                    },
+                                                    {
+                                                        "resource": "namespaces",
+                                                        "responseKind": { "group": "", "version": "v1", "kind": "Namespace" },
+                                                        "scope": "Cluster",
+                                                        "verbs": ["list"]
+                                                    }
+                                                ]
+                                            }]
+                                        }]
+                                    })
+                                    .to_string(),
+                                ),
+                                _ => (404, status_json(404, "NotFound")),
+                            }
+                        }
+                    } else {
+                        match path.as_str() {
+                            "/apis" => (
+                                200,
+                                json!({
+                                    "kind": "APIGroupList",
+                                    "apiVersion": "v1",
+                                    "groups": [{
+                                        "name": "apps",
+                                        "versions": [{ "groupVersion": "apps/v1", "version": "v1" }],
+                                        "preferredVersion": { "groupVersion": "apps/v1", "version": "v1" }
+                                    }]
+                                })
+                                .to_string(),
+                            ),
+                            "/apis/apps/v1" => (
+                                200,
+                                json!({
+                                    "kind": "APIResourceList",
+                                    "apiVersion": "v1",
+                                    "groupVersion": "apps/v1",
+                                    "resources": [{
+                                        "name": "deployments",
+                                        "singularName": "",
+                                        "namespaced": true,
+                                        "kind": "Deployment",
+                                        "verbs": ["list", "watch"]
+                                    }]
+                                })
+                                .to_string(),
+                            ),
+                            "/api" => (
+                                200,
+                                json!({ "kind": "APIVersions", "versions": ["v1"], "serverAddressByClientCIDRs": [] })
+                                    .to_string(),
+                            ),
+                            "/api/v1" => (
+                                200,
+                                json!({
+                                    "kind": "APIResourceList",
+                                    "apiVersion": "v1",
+                                    "groupVersion": "v1",
+                                    "resources": [
+                                        { "name": "pods", "singularName": "", "namespaced": true, "kind": "Pod", "verbs": ["list", "watch"] },
+                                        { "name": "namespaces", "singularName": "", "namespaced": false, "kind": "Namespace", "verbs": ["list"] }
+                                    ]
+                                })
+                                .to_string(),
+                            ),
+                            _ => (404, status_json(404, "NotFound")),
+                        }
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        status,
+                        if status == 200 { "OK" } else { "Error" },
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        FakeDiscovery { addr, seen }
+    }
+
+    async fn query_kinds(server: &FakeDiscovery) -> Value {
+        let config = kube::Config::new(format!("http://{}", server.addr).parse().unwrap());
+        let client = kube::Client::try_from(config).unwrap();
+        let cache = ClientCache::new_many(vec![]);
+        cache.preload("fake", client).await;
+        let mut registry = Registry::new();
+        registry.register(list_api_kinds_capability(cache));
+        registry
+            .invoke("k8s.listApiKinds", json!({ "context": "fake" }))
+            .await
+            .expect("listApiKinds succeeds")
+    }
+
+    fn kinds(out: &Value) -> Vec<(String, String)> {
+        out["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| {
+                (
+                    kind["group"].as_str().unwrap().to_string(),
+                    kind["kind"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prefers_aggregated_discovery_with_two_requests() {
+        let server = fake_discovery_server(true).await;
+        let out = query_kinds(&server).await;
+        let found = kinds(&out);
+        assert!(found.contains(&("apps".into(), "Deployment".into())), "{found:?}");
+        assert!(found.contains(&("".into(), "Pod".into())), "{found:?}");
+        assert!(found.contains(&("".into(), "Namespace".into())), "{found:?}");
+
+        let seen = server.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "aggregated discovery must not query each group: {seen:?}");
+        assert!(seen.iter().all(|(_, accept)| accept.contains("apidiscovery.k8s.io")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn falls_back_to_classic_discovery_when_aggregated_is_unsupported() {
+        let server = fake_discovery_server(false).await;
+        let out = query_kinds(&server).await;
+        let found = kinds(&out);
+        assert!(found.contains(&("apps".into(), "Deployment".into())), "{found:?}");
+        assert!(found.contains(&("".into(), "Pod".into())), "{found:?}");
+        assert!(found.contains(&("".into(), "Namespace".into())), "{found:?}");
+
+        let seen = server.seen.lock().unwrap().clone();
+        assert!(seen.iter().any(|(path, _)| path == "/apis/apps/v1"), "{seen:?}");
+        assert!(seen.iter().any(|(path, _)| path == "/api/v1"), "{seen:?}");
     }
 }
