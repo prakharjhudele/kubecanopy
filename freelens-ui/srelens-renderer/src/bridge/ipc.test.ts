@@ -55,6 +55,25 @@ describe("bridge ipc", () => {
     expect(prefixes).toEqual(["store-sync-main:core:lens-user-store", "exact"]);
   });
 
+  it("relays host messages sent from a child frame through the root frame", async () => {
+    const { ipcRenderer, installHostEventBridge } = await loadIpc();
+    installHostEventBridge();
+    const seen: unknown[] = [];
+    ipcRenderer.on("store-sync-renderer:core:lens-hotbar-store", (_event: unknown, value: unknown) => seen.push(value));
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          __srelensCanopyHostEvent: "host-relay",
+          channel: "store-sync-renderer:core:lens-hotbar-store",
+          args: [{ hotbars: [] }],
+        },
+      }),
+    );
+
+    expect(seen).toEqual([{ hotbars: [] }]);
+  });
+
   it("delivers host messages broadcast from the root frame into a cluster frame", async () => {
     const { ipcRenderer, installHostEventBridge } = await loadIpc();
     installHostEventBridge();

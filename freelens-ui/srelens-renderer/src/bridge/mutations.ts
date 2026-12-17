@@ -22,6 +22,7 @@ import {
   capabilityErrorResponse,
   errorText,
   jsonResponse,
+  parseJsonText,
   reasonForStatus,
   statusFailure,
   statusForCapabilityError,
@@ -114,7 +115,7 @@ async function fetchObject(ctx: ContextDto, path: string): Promise<unknown | und
       context: backendContext(ctx),
       path,
     });
-    if (result && result.status === 200) return result.body;
+    if (result && result.status === 200) return parseJsonText(result.body);
   } catch (error) {
     console.warn("[bridge] could not fetch object after mutation", error);
   }

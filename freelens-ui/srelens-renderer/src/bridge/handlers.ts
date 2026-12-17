@@ -17,7 +17,7 @@ import {
 import { reportBridgeError } from "./error-banner";
 import { registerHelmBridgeHandlers } from "./helm-ipc";
 import { tlsErrorAction } from "./tls-override";
-import { emitFromHost, handleMessage, handleMessagePrefix, handleRequest } from "./ipc";
+import { emitFromAnyFrame, emitFromHost, handleMessage, handleMessagePrefix, handleRequest } from "./ipc";
 import { syncEntriesFromModel } from "./kubeconfig-sync";
 import { invokeCommand, listenEvent } from "./transport";
 
@@ -257,24 +257,55 @@ function apiKindsToResources(kinds: ApiKind[]): KubeApiResource[] {
   }));
 }
 
+/** Successful API discovery results, reused for a while when a cluster reopens. */
+const DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000;
+const discoveryByCluster = new Map<string, { kinds: ApiKind[]; expiresAt: number }>();
+
+function cachedApiKinds(clusterId: string): ApiKind[] | undefined {
+  const cached = discoveryByCluster.get(clusterId);
+  if (!cached) return undefined;
+  if (cached.expiresAt <= Date.now()) {
+    discoveryByCluster.delete(clusterId);
+    return undefined;
+  }
+  return cached.kinds;
+}
+
 async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState> {
-  let knownResources: KubeApiResource[] = [];
-  let resourcesToShow: string[] = [];
+  const clusterId = clusterIdOf(ctx);
+  let kinds = cachedApiKinds(clusterId);
+  let discoveryError: unknown;
 
-  try {
-    const out = await invokeCapability<{ kinds: ApiKind[] }>("k8s.listApiKinds", {
-      context: backendContext(ctx),
-    });
+  if (!kinds) {
+    try {
+      const out = await invokeCapability<{ kinds: ApiKind[] }>("k8s.listApiKinds", {
+        context: backendContext(ctx),
+      });
+      const discovered = Array.isArray(out.kinds) ? out.kinds : [];
+      if (discovered.length === 0) {
+        throw new Error("API discovery returned no resource kinds");
+      }
+      kinds = discovered;
+      discoveryByCluster.set(clusterId, {
+        kinds,
+        expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS,
+      });
+    } catch (error) {
+      discoveryError = error;
+    }
+  }
 
-    knownResources = apiKindsToResources(Array.isArray(out.kinds) ? out.kinds : []);
-    resourcesToShow = knownResources.map(formatKubeApiResource);
-  } catch (error) {
-    console.warn("[bridge] k8s.listApiKinds failed; showing the built-in resource fallback", error);
+  let knownResources: KubeApiResource[];
+  if (kinds) {
+    knownResources = apiKindsToResources(kinds);
+  } else {
+    console.warn("[bridge] k8s.listApiKinds failed; showing the built-in resource fallback", discoveryError);
     const detail =
-      (ctx.server ? "Server " + ctx.server + " — " : "") + "k8s.listApiKinds: " + bridgeErrorMessage(error);
+      (ctx.server ? "Server " + ctx.server + " — " : "") +
+      "k8s.listApiKinds: " +
+      bridgeErrorMessage(discoveryError);
     reportBridgeError("Cluster discovery failed", detail, tlsErrorAction(ctx, detail));
     knownResources = apiKindsToResources(FALLBACK_API_KINDS);
-    resourcesToShow = knownResources.map(formatKubeApiResource);
   }
 
   return {
@@ -284,7 +315,7 @@ async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState
     ready: true,
     isAdmin: true,
     allowedNamespaces: [],
-    resourcesToShow,
+    resourcesToShow: knownResources.map(formatKubeApiResource),
     knownResources,
     isGlobalWatchEnabled: true,
   };
@@ -346,6 +377,69 @@ function isClusterDisconnected(clusterId: string): boolean {
 /* Catalog entity feed (catalog:init -> catalog:items)                 */
 /* ------------------------------------------------------------------ */
 
+export interface GeneralCatalogItem {
+  apiVersion: string;
+  kind: string;
+  metadata: Record<string, unknown> & {
+    uid: string;
+    name: string;
+    source?: string;
+    labels?: Record<string, string>;
+  };
+  spec: Record<string, unknown>;
+  status: Record<string, unknown>;
+}
+
+/**
+ * Freelens main syncs its DI-registered General entities into the catalog.
+ * Used when the DI entities are unavailable (unit tests, unusual startup).
+ */
+const FALLBACK_GENERAL_CATALOG_ITEMS: GeneralCatalogItem[] = [
+  {
+    apiVersion: "entity.k8slens.dev/v1alpha1",
+    kind: "General",
+    metadata: { uid: "welcome-page-entity", name: "Welcome Page", source: "app", labels: {} },
+    spec: { path: "/welcome", icon: { material: "home", background: "var(--primary)" } },
+    status: { phase: "active" },
+  },
+  {
+    apiVersion: "entity.k8slens.dev/v1alpha1",
+    kind: "General",
+    metadata: { uid: "catalog-entity", name: "Catalog", source: "app", labels: {} },
+    spec: { path: "/catalog", icon: { material: "view_list", background: "var(--primary)" } },
+    status: { phase: "active" },
+  },
+  {
+    apiVersion: "entity.k8slens.dev/v1alpha1",
+    kind: "General",
+    metadata: { uid: "terminal-page-entity", name: "Terminal", source: "app", labels: {} },
+    spec: { path: "/terminal", icon: { material: "terminal", background: "var(--primary)" } },
+    status: { phase: "active" },
+  },
+  {
+    apiVersion: "entity.k8slens.dev/v1alpha1",
+    kind: "General",
+    metadata: { uid: "extensions-page-entity", name: "Extensions", source: "app", labels: {} },
+    spec: { path: "/extensions", icon: { material: "extension", background: "var(--primary)" } },
+    status: { phase: "active" },
+  },
+  {
+    apiVersion: "entity.k8slens.dev/v1alpha1",
+    kind: "General",
+    metadata: { uid: "preferences-entity", name: "Preferences", source: "app", labels: {} },
+    spec: { path: "/preferences", icon: { material: "settings", background: "var(--primary)" } },
+    status: { phase: "active" },
+  },
+];
+
+let generalCatalogItems: GeneralCatalogItem[] = FALLBACK_GENERAL_CATALOG_ITEMS;
+
+function cloneCatalogItem<T>(item: T): T {
+  // Catalog items cross frame boundaries via postMessage; give every frame and
+  // publish a data-only copy so MobX-wrapped metadata never leaks.
+  return JSON.parse(JSON.stringify(item)) as T;
+}
+
 function catalogItemFor(ctx: ContextDto): Record<string, unknown> {
   const id = clusterIdOf(ctx);
   const disconnected = isClusterDisconnected(id);
@@ -374,7 +468,11 @@ function catalogItemFor(ctx: ContextDto): Record<string, unknown> {
 async function publishCatalogItems(refresh = true): Promise<void> {
   try {
     const contexts = await listContexts(refresh);
-    emitFromHost("catalog:items", contexts.map(catalogItemFor));
+    const items = [
+      ...generalCatalogItems.map((item) => cloneCatalogItem(item)),
+      ...contexts.map(catalogItemFor),
+    ];
+    emitFromHost("catalog:items", items);
   } catch (error) {
     console.warn("[bridge] could not publish catalog items", error);
   }
@@ -401,9 +499,18 @@ async function publishClusterStore(): Promise<void> {
 
 let registered = false;
 
-export function registerBridgeHandlers(): void {
+export interface RegisterBridgeHandlersOptions {
+  /** App-level catalog entities (Welcome Page, Catalog, ...) from the DI container. */
+  generalCatalogEntities?: GeneralCatalogItem[];
+}
+
+export function registerBridgeHandlers(options: RegisterBridgeHandlersOptions = {}): void {
   if (registered) return;
   registered = true;
+
+  if (options.generalCatalogEntities && options.generalCatalogEntities.length > 0) {
+    generalCatalogItems = options.generalCatalogEntities.map((item) => cloneCatalogItem(item));
+  }
 
   registerHelmBridgeHandlers();
 
@@ -434,13 +541,19 @@ export function registerBridgeHandlers(): void {
 
       if (syncChanged) {
         invalidateContexts();
+        discoveryByCluster.clear();
         void publishCatalogItems(true);
         void publishClusterStore();
       }
-      return;
+    } else {
+      writeStored(configName, model);
     }
 
-    writeStored(configName, model);
+    // Freelens main persists a core store and then pushes the new model to
+    // every renderer. Each KubeCanopy frame has its own store instance, so
+    // relay the update across frames: otherwise "Add to Hotbar" in a cluster
+    // frame never reaches the root frame's hotbar and vice versa.
+    emitFromAnyFrame("store-sync-renderer:core:" + configName, model);
   });
 
   // sync-box channels (features using syncBox): they carry per-window ephemeral state.
@@ -467,6 +580,7 @@ export function registerBridgeHandlers(): void {
     try {
       await invokeCommand<string>("save_pasted_kubeconfig", { content, name: null });
       invalidateContexts();
+      discoveryByCluster.clear();
       await publishCatalogItems(true);
       await publishClusterStore();
 
@@ -480,6 +594,7 @@ export function registerBridgeHandlers(): void {
   // or a synced folder's files); refresh the catalog without a restart.
   void listenEvent("kubeconfig-changed", () => {
     invalidateContexts();
+    discoveryByCluster.clear();
     void publishCatalogItems(true);
     void publishClusterStore();
   }).catch((error) => console.warn("[bridge] could not listen for kubeconfig changes", error));

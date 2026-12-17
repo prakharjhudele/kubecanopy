@@ -178,9 +178,10 @@ describe("kube write bridge", () => {
       if (command === "invoke_capability" && args?.id === "k8s.listApiKinds") return { kinds };
       if (command === "invoke_capability" && args?.id === "k8s.rolloutRestart") return { name: "web", ok: true };
       if (command === "freelens_kube_get") {
+        // Rust returns raw JSON text for bridge GETs; mutations parse it.
         return {
           status: 200,
-          body: {
+          body: JSON.stringify({
             apiVersion: "apps/v1",
             kind: "Deployment",
             metadata: {
@@ -189,7 +190,7 @@ describe("kube write bridge", () => {
               annotations: {},
             },
             spec: { template: { metadata: { annotations: { "kubectl.kubernetes.io/restartedAt": now } } } },
-          },
+          }),
         };
       }
       return null;

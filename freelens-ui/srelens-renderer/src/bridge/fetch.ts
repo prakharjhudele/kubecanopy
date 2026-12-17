@@ -5,7 +5,7 @@
 // the URL is parsed and answered by the srelens Rust backend:
 //
 //   GET list/object  -> freelens_kube_get   (kube-rs Client::request, read-only)
-//   GET ?watch=...   -> freelens_kube_watch (kube-rs watcher, streamed as NDJSON)
+//   GET ?watch=...   -> freelens_kube_watch (kube-rs Api::watch from the list's resourceVersion, raw NDJSON frames)
 //   GET .../log      -> freelens_pod_logs (text) / freelens_kube_logs (follow stream)
 //   DELETE/POST/PUT/PATCH -> srelens capabilities (see mutations.ts)
 //
@@ -19,7 +19,7 @@ import { reportBridgeError } from "./error-banner";
 import { tlsErrorAction } from "./tls-override";
 import { kubeMutationRequest } from "./mutations";
 import { proxyApiRequest } from "./proxy-api";
-import { errorText, jsonResponse, statusFailure } from "./responses";
+import { errorText, jsonTextResponse, parseJsonText, statusFailure } from "./responses";
 import { invokeCommand, openStream } from "./transport";
 
 interface BridgeFetchInit {
@@ -206,6 +206,16 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
           // already closed
         }
       };
+      const finishCleanly = () => {
+        if (finished) return;
+        finished = true;
+        close();
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+      };
       const handle = openStream(
         "freelens_kube_watch",
         {
@@ -214,6 +224,27 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
         },
         (rawFrame) => {
           if (finished) return;
+
+          // The Rust watch command streams raw NDJSON lines (prefix "D"),
+          // terminal stream errors ("E...") and clean ends ("C"), so watch
+          // events skip a JS object parse + stringify on every frame.
+          if (typeof rawFrame === "string") {
+            if (rawFrame === "C") {
+              finishCleanly();
+              return;
+            }
+            if (rawFrame.startsWith("E")) {
+              finishWithError(rawFrame.slice(1) || "watch failed");
+              return;
+            }
+            const line = rawFrame.startsWith("D") ? rawFrame.slice(1) : rawFrame;
+            if (line) {
+              controller.enqueue(encoder.encode(line + "\n"));
+            }
+            return;
+          }
+
+          // Legacy/object frames from mocks or older commands.
           const frame = rawFrame as { type?: string; object?: unknown; message?: string };
           if (frame.type === "ERROR") {
             finishWithError(frame.message || "watch failed");
@@ -247,8 +278,9 @@ function serverPrefix(server: string | undefined): string {
 }
 
 function kubeFailureDetail(body: unknown, fallback: string): string {
-  if (body && typeof body === "object") {
-    const record = body as { message?: unknown; reason?: unknown };
+  const parsed = parseJsonText(body);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const record = parsed as { message?: unknown; reason?: unknown };
     const message = typeof record.message === "string" ? record.message : undefined;
     const reason = typeof record.reason === "string" ? record.reason : undefined;
     if (message && reason && !message.toLowerCase().includes(reason.toLowerCase())) {
@@ -258,6 +290,13 @@ function kubeFailureDetail(body: unknown, fallback: string): string {
     if (reason) return reason;
   }
   return fallback;
+}
+
+/** Raw JSON text for a Response: Rust returns text for GETs, older mocks return objects. */
+function jsonBodyText(body: unknown): string {
+  if (typeof body === "string") return body;
+  if (body === undefined) return "";
+  return JSON.stringify(body);
 }
 
 async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetchInit): Promise<Response> {
@@ -304,7 +343,7 @@ async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetch
         tlsErrorAction(ctx, detail),
       );
     }
-    return jsonResponse(result.status, result.body);
+    return jsonTextResponse(result.status, jsonBodyText(result.body));
   } catch (error) {
     const detail = serverPrefix(ctx.server) + errorText(error);
     reportBridgeError(method + " " + kubePathname + " failed", detail, tlsErrorAction(ctx, detail));

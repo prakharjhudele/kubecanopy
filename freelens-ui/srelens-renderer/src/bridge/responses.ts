@@ -21,6 +21,26 @@ export function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
+/** JSON response whose body is already JSON text (avoids stringify + parse on the bridge). */
+export function jsonTextResponse(status: number, text: string): Response {
+  const nullBody = status === 204 || status === 205 || status === 304;
+  return new Response(nullBody ? null : text, {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+}
+
+/** Parses a JSON body that may arrive as raw text from a Tauri command. */
+export function parseJsonText(body: unknown): unknown {
+  if (typeof body !== "string") return body;
+  if (!body.trim()) return undefined;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return body;
+  }
+}
+
 export function textResponse(status: number, text: string): Response {
   return new Response(status === 204 ? null : text, {
     status,

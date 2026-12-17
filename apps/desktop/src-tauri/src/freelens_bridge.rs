@@ -16,12 +16,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use futures::stream::BoxStream;
 use futures::{AsyncBufReadExt, StreamExt};
 use http::Request;
-use kube::api::{Api, ApiResource, DynamicObject, LogParams};
-use kube::runtime::watcher::{self, Config as WatcherConfig, Event};
-use kube::runtime::WatchStreamExt;
+use kube::api::{Api, ApiResource, DynamicObject, LogParams, WatchEvent, WatchParams};
 use serde_json::{json, Value};
 use srelens_kube::client_cache::ClientCache;
 use srelens_kube::connect::request_timeout;
@@ -35,6 +32,15 @@ use tauri::State;
 pub struct KubeResponse {
     status: u16,
     body: Value,
+}
+
+/// Raw JSON answer for bridge GETs. Keeping the API server's JSON as text
+/// avoids parsing it into a Value in Rust and re-serialising it in the
+/// renderer; the renderer's JSON parser is the only one that runs.
+#[derive(Debug, serde::Serialize)]
+pub struct KubeTextResponse {
+    status: u16,
+    body: String,
 }
 
 /// Running watch and log-follow tasks, keyed by the channel id the renderer
@@ -74,6 +80,22 @@ fn failure(status: u16, message: &str, reason: &str) -> KubeResponse {
     }
 }
 
+fn failure_text(status: u16, message: &str, reason: &str) -> KubeTextResponse {
+    KubeTextResponse {
+        status,
+        body: json!({
+            "kind": "Status",
+            "apiVersion": "v1",
+            "metadata": {},
+            "status": "Failure",
+            "message": message,
+            "reason": reason,
+            "code": status,
+        })
+        .to_string(),
+    }
+}
+
 fn kube_error_response(error: kube::Error) -> Result<KubeResponse, String> {
     match error {
         kube::Error::Api(response) => Ok(KubeResponse {
@@ -87,6 +109,25 @@ fn kube_error_response(error: kube::Error) -> Result<KubeResponse, String> {
                 "reason": response.reason,
                 "code": response.code,
             }),
+        }),
+        other => Err(srelens_kube::error_chain(&other)),
+    }
+}
+
+fn kube_error_text_response(error: kube::Error) -> Result<KubeTextResponse, String> {
+    match error {
+        kube::Error::Api(response) => Ok(KubeTextResponse {
+            status: response.code,
+            body: json!({
+                "kind": "Status",
+                "apiVersion": "v1",
+                "metadata": {},
+                "status": "Failure",
+                "message": response.message,
+                "reason": response.reason,
+                "code": response.code,
+            })
+            .to_string(),
         }),
         other => Err(srelens_kube::error_chain(&other)),
     }
@@ -135,7 +176,7 @@ pub async fn freelens_kube_get(
     context: String,
     path: String,
     cache: State<'_, Arc<ClientCache>>,
-) -> Result<KubeResponse, String> {
+) -> Result<KubeTextResponse, String> {
     validate_api_path(&path)?;
 
     let pathname = path.split('?').next().unwrap_or(&path);
@@ -146,7 +187,7 @@ pub async fn freelens_kube_get(
     });
 
     if wants_watch {
-        return Ok(failure(
+        return Ok(failure_text(
             400,
             "watch requests are served by freelens_kube_watch",
             "BadRequest",
@@ -159,7 +200,7 @@ pub async fn freelens_kube_get(
     // a bare path that ends in /log is still safe to fetch as JSON here only
     // when it is not a log stream, so leave /log paths to the dedicated command.
     if pathname.ends_with("/log") {
-        return Ok(failure(
+        return Ok(failure_text(
             400,
             "pod logs are served by k8s.podLogs / freelens_kube_logs",
             "BadRequest",
@@ -170,10 +211,10 @@ pub async fn freelens_kube_get(
         .body(Vec::new())
         .map_err(|e| format!("invalid request path: {e}"))?;
 
-    match tokio::time::timeout(bridge_read_timeout(), client.request::<Value>(request)).await {
-        Ok(Ok(body)) => Ok(KubeResponse { status: 200, body }),
-        Ok(Err(error)) => kube_error_response(error),
-        Err(_) => Ok(failure(
+    match tokio::time::timeout(bridge_read_timeout(), client.request_text(request)).await {
+        Ok(Ok(body)) => Ok(KubeTextResponse { status: 200, body }),
+        Ok(Err(error)) => kube_error_text_response(error),
+        Err(_) => Ok(failure_text(
             504,
             "the cluster did not answer in time",
             "Timeout",
@@ -223,6 +264,9 @@ struct WatchTarget {
     plural: String,
     label_selector: Option<String>,
     field_selector: Option<String>,
+    /// The list's resourceVersion. Resuming a watch from it makes Kubernetes
+    /// send only changes after the list instead of replaying the collection.
+    resource_version: Option<String>,
 }
 
 fn parse_watch_target(path: &str) -> Result<WatchTarget, String> {
@@ -260,6 +304,7 @@ fn parse_watch_target(path: &str) -> Result<WatchTarget, String> {
 
     let mut label_selector = None;
     let mut field_selector = None;
+    let mut resource_version = None;
 
     if let Some(query) = query {
         for pair in query.split('&') {
@@ -269,6 +314,7 @@ fn parse_watch_target(path: &str) -> Result<WatchTarget, String> {
             match key.as_str() {
                 "labelSelector" if !value.is_empty() => label_selector = Some(value),
                 "fieldSelector" if !value.is_empty() => field_selector = Some(value),
+                "resourceVersion" if !value.is_empty() => resource_version = Some(value),
                 _ => {}
             }
         }
@@ -281,6 +327,7 @@ fn parse_watch_target(path: &str) -> Result<WatchTarget, String> {
         plural,
         label_selector,
         field_selector,
+        resource_version,
     })
 }
 
@@ -298,16 +345,36 @@ fn api_resource(group: &str, version: &str, plural: &str) -> ApiResource {
     }
 }
 
-/// Streams watch events for any Kubernetes resource as
-/// `{"type": "ADDED"|"MODIFIED"|"DELETED", "object": …}` frames on the
-/// channel. The stream ends with `{"type": "ERROR", "message": …}` when the
-/// cluster watch fails; the Freelens store reconnects with its own backoff.
+/// One watch event as the raw NDJSON line the renderer's KubeApi parses.
+/// The "D" prefix distinguishes data lines from "E<message>" stream errors
+/// and "C" clean ends in the bridge's string frame protocol.
+fn watch_line(event: &WatchEvent<DynamicObject>) -> Result<String, String> {
+    serde_json::to_string(event)
+        .map(|line| format!("D{line}"))
+        .map_err(|error| format!("could not encode watch event: {error}"))
+}
+
+fn watch_event_resource_version(event: &WatchEvent<DynamicObject>) -> Option<String> {
+    match event {
+        WatchEvent::Added(object) | WatchEvent::Modified(object) | WatchEvent::Deleted(object) => {
+            object.metadata.resource_version.clone()
+        }
+        WatchEvent::Bookmark(bookmark) => Some(bookmark.metadata.resource_version.clone()),
+        WatchEvent::Error(_) => None,
+    }
+}
+
+/// Streams watch events for any Kubernetes resource as raw NDJSON lines on
+/// the channel ("D" + `{"type": "ADDED"|"MODIFIED"|"DELETED"|"BOOKMARK",
+/// "object": …}`), a terminal Kubernetes ERROR event followed by "C", or
+/// "E<message>" when the watch cannot be read. The stream resumes from the
+/// list's resourceVersion instead of listing the collection a second time.
 #[tauri::command]
 pub async fn freelens_kube_watch(
     context: String,
     path: String,
     channel: String,
-    on_event: Channel<Value>,
+    on_event: Channel<String>,
     cache: State<'_, Arc<ClientCache>>,
     tasks: State<'_, WatchTasks>,
 ) -> Result<String, String> {
@@ -320,42 +387,89 @@ pub async fn freelens_kube_watch(
         None => Api::all_with(client, &resource),
     };
 
-    let mut config = WatcherConfig::default();
-    if let Some(selector) = target.label_selector.as_deref() {
-        config = config.labels(selector);
-    }
-    if let Some(selector) = target.field_selector.as_deref() {
-        config = config.fields(selector);
-    }
+    let mut watch_params = WatchParams::default();
+    // Freelens's KubeApi does not request bookmarks, and its store logs a
+    // missing-uid warning for every bookmark event; keep the same wire shape.
+    watch_params.bookmarks = false;
+    watch_params.label_selector = target.label_selector;
+    watch_params.field_selector = target.field_selector;
+    // The renderer passes the resourceVersion from the list it already loaded.
+    // Watching from it gives only subsequent changes; without one, start from
+    // "0" so the server sends current state like a fresh list-watch would.
+    let start_version = target
+        .resource_version
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| "0".to_string());
 
     let handle = tauri::async_runtime::spawn(async move {
-        let mut stream: BoxStream<'_, Result<Event<DynamicObject>, watcher::Error>> =
-            watcher::watcher(api, config).default_backoff().boxed();
+        let mut resource_version = start_version;
 
-        while let Some(item) = stream.next().await {
-            let frame = match item {
-                Ok(Event::Init) | Ok(Event::InitDone) => continue,
-                Ok(Event::InitApply(object)) => {
-                    json!({ "type": "ADDED", "object": serde_json::to_value(&object).unwrap_or(Value::Null) })
-                }
-                Ok(Event::Apply(object)) => {
-                    json!({ "type": "MODIFIED", "object": serde_json::to_value(&object).unwrap_or(Value::Null) })
-                }
-                Ok(Event::Delete(object)) => {
-                    json!({ "type": "DELETED", "object": serde_json::to_value(&object).unwrap_or(Value::Null) })
+        loop {
+            let mut stream = match api.watch(&watch_params, &resource_version).await {
+                Ok(stream) => Box::pin(stream),
+                Err(kube::Error::Api(status)) => {
+                    let event = WatchEvent::<DynamicObject>::Error(status);
+                    if let Ok(line) = watch_line(&event) {
+                        let _ = on_event.send(line);
+                    }
+                    let _ = on_event.send("C".to_string());
+                    break;
                 }
                 Err(error) => {
-                    let _ = on_event.send(json!({
-                        "type": "ERROR",
-                        "message": srelens_kube::error_chain(&error)
-                    }));
+                    let _ = on_event.send(format!("E{}", srelens_kube::error_chain(&error)));
                     break;
                 }
             };
 
-            if on_event.send(frame).is_err() {
+            let mut stop = false;
+
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(event) => {
+                        if let Some(next_version) = watch_event_resource_version(&event) {
+                            if !next_version.is_empty() {
+                                resource_version = next_version;
+                            }
+                        }
+
+                        let is_error = matches!(event, WatchEvent::Error(_));
+
+                        match watch_line(&event) {
+                            Ok(line) => {
+                                if on_event.send(line).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(message) => {
+                                let _ = on_event.send(format!("E{message}"));
+                                stop = true;
+                                break;
+                            }
+                        }
+
+                        if is_error {
+                            let _ = on_event.send("C".to_string());
+                            stop = true;
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = on_event.send(format!("E{}", srelens_kube::error_chain(&error)));
+                        stop = true;
+                        break;
+                    }
+                }
+            }
+
+            if stop {
                 break;
             }
+
+            // The API server closes a watch after its timeout (or a proxy
+            // cuts an idle stream). Resume from the last seen version; the
+            // renderer's list state stays untouched because only changes
+            // after that version are sent.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
     });
 
@@ -770,10 +884,14 @@ mod tests {
                 plural: "pods".into(),
                 label_selector: Some("app=web".into()),
                 field_selector: None,
+                resource_version: None,
             }
         );
         assert_eq!(
-            parse_watch_target("/apis/apps/v1/deployments?watch=1").unwrap(),
+            parse_watch_target(
+                "/apis/apps/v1/deployments?watch=1&resourceVersion=12345&timeoutSeconds=600"
+            )
+            .unwrap(),
             WatchTarget {
                 group: "apps".into(),
                 version: "v1".into(),
@@ -781,6 +899,7 @@ mod tests {
                 plural: "deployments".into(),
                 label_selector: None,
                 field_selector: None,
+                resource_version: Some("12345".into()),
             }
         );
         assert_eq!(

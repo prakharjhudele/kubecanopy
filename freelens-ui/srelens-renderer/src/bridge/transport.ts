@@ -1,11 +1,13 @@
 // Transport between the Freelens renderer and the srelens Rust backend.
 //
-// The Freelens UI runs in a Tauri WebView. The root frame has Tauri's IPC
-// bridge (window.__TAURI_INTERNALS__); each cluster view is a same-origin
-// <iframe> (cluster-frame.html?clusterId=...) that does NOT get Tauri's
-// initialisation script. So the root frame is the only peer that talks to
-// Rust, and every iframe request is relayed through window.postMessage to the
-// root frame, which executes it with Tauri and posts the answer back.
+// The Freelens UI runs in a Tauri WebView. Each cluster view is a same-origin
+// <iframe> (cluster-frame.html?clusterId=...). Tauri may inject
+// __TAURI_INTERNALS__ into that iframe too, but its channel callbacks only
+// reach the webview's main frame (Rust delivers Channel frames with
+// webview.eval, so callbacks registered in an iframe are missing). Therefore
+// the root frame is the only peer that talks to Tauri, and every iframe
+// request/listener/stream is relayed through window.postMessage to the root
+// frame, which executes it with Tauri and posts answers and frames back.
 //
 // In a plain browser (vite dev without Tauri, unit tests) a test harness can
 // install globalThis.__SRELENS_BRIDGE_MOCK__ to answer commands.
@@ -31,16 +33,28 @@ function mockBackend(): MockBackend | undefined {
   return (globalThis as { __SRELENS_BRIDGE_MOCK__?: MockBackend }).__SRELENS_BRIDGE_MOCK__;
 }
 
-export function hasTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 export function isInIframe(): boolean {
   try {
     return window.parent !== window;
   } catch {
     return true;
   }
+}
+
+/**
+ * True only in the root frame. Tauri may inject `__TAURI_INTERNALS__` into
+ * same-origin cluster iframes too, but a `Channel` created there registers its
+ * callback in the iframe while Rust delivers channel messages through the
+ * webview's main frame: every stream frame then lands on a missing callback
+ * id. Cluster iframes therefore always relay to the root frame, which owns
+ * the only direct Tauri transport.
+ */
+export function hasTauri(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window &&
+    !isInIframe()
+  );
 }
 
 /* ------------------------------------------------------------------ */

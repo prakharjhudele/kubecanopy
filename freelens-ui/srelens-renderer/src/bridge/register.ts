@@ -1,5 +1,6 @@
 // DI overrides that point the Freelens renderer at the Tauri bridge.
 
+import { generalCatalogEntityInjectionToken } from "@freelens-core/common/catalog-entities/general-catalog-entities/general-catalog-entity-injection-token";
 import { fetchImplementationInjectionToken } from "@freelens-core/common/fetch/fetch-injection-token";
 import {
   apiBaseHostHeaderInjectionToken,
@@ -11,13 +12,47 @@ import createTerminalApiInjectable from "@freelens-core/renderer/api/create-term
 import hostedClusterIdInjectable from "@freelens-core/renderer/cluster-frame-context/hosted-cluster-id.injectable";
 import { currentFrameClusterId } from "./cluster-id";
 import { forkFetch } from "./fetch";
-import { registerBridgeHandlers } from "./handlers";
+import { type GeneralCatalogItem, registerBridgeHandlers } from "./handlers";
 import { createClusterTerminalApiFactory, createStandaloneTerminalApiFactory } from "./terminal";
 
 import type { DiContainer } from "@ogre-tools/injectable";
 
+function plainGeneralCatalogEntity(entity: {
+  apiVersion: string;
+  kind: string;
+  metadata: unknown;
+  spec: unknown;
+  status: unknown;
+}): GeneralCatalogItem {
+  // JSON round-trip strips MobX observable proxies: postMessage cannot
+  // structured-clone a proxy, and catalog items are plain data on the wire.
+  return JSON.parse(
+    JSON.stringify({
+      apiVersion: entity.apiVersion,
+      kind: entity.kind,
+      metadata: entity.metadata,
+      spec: entity.spec,
+      status: entity.status,
+    }),
+  ) as GeneralCatalogItem;
+}
+
 export function registerInjectables(di: DiContainer): void {
-  registerBridgeHandlers();
+  let generalCatalogEntities: GeneralCatalogItem[] | undefined;
+
+  try {
+    // Freelens main syncs these app-level entities (Welcome Page, Catalog,
+    // Terminal, Extensions, Preferences) into the catalog. The bridge replaces
+    // main, so without them the catalog lacks the General category's entries
+    // and the hotbar's default Welcome/Catalog icons have no entity to run.
+    generalCatalogEntities = di
+      .injectMany(generalCatalogEntityInjectionToken)
+      .map((entity) => plainGeneralCatalogEntity(entity));
+  } catch (error) {
+    console.warn("[bridge] could not read general catalog entities; using built-in shortcuts", error);
+  }
+
+  registerBridgeHandlers({ generalCatalogEntities });
 
   // Every cluster request goes through the srelens backend instead of freelens-proxy.
   di.override(fetchImplementationInjectionToken, () => forkFetch);

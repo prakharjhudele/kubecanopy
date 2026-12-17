@@ -85,6 +85,31 @@ export function emitFromHost(channel: string, ...args: any[]): void {
   }
 }
 
+/**
+ * Emits a host message from whichever frame handled an event. In the root
+ * frame this is emitFromHost; in a cluster iframe the message is also relayed
+ * to the root frame, which then broadcasts it to every frame.
+ *
+ * Needed for shared core stores: a change made inside a cluster frame (for
+ * example "Add to Hotbar" in its sidebar) must reach the root frame's hotbar.
+ */
+export function emitFromAnyFrame(channel: string, ...args: any[]): void {
+  if (typeof window === "undefined") {
+    dispatchHostMessage(channel, args);
+    return;
+  }
+  if (window.parent === window) {
+    emitFromHost(channel, ...args);
+    return;
+  }
+  dispatchHostMessage(channel, args);
+  try {
+    window.parent.postMessage({ [HOST_EVENT_KEY]: "host-relay", channel, args }, "*");
+  } catch {
+    // Parent frame unavailable; the local dispatch above still happened.
+  }
+}
+
 let hostEventBridgeInstalled = false;
 
 /** Listens for host messages broadcast by the root frame (no-op in root). */
@@ -93,9 +118,13 @@ export function installHostEventBridge(): void {
   hostEventBridgeInstalled = true;
   window.addEventListener("message", (messageEvent: MessageEvent) => {
     const data = messageEvent.data;
-    if (!data || data[HOST_EVENT_KEY] !== "host-event") return;
-    if (typeof data.channel !== "string" || !Array.isArray(data.args)) return;
-    dispatchHostMessage(data.channel, data.args);
+    if (!data || typeof data.channel !== "string" || !Array.isArray(data.args)) return;
+
+    if (data[HOST_EVENT_KEY] === "host-event") {
+      dispatchHostMessage(data.channel, data.args);
+    } else if (data[HOST_EVENT_KEY] === "host-relay" && window.parent === window) {
+      emitFromHost(data.channel, ...data.args);
+    }
   });
 }
 

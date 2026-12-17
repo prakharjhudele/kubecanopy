@@ -108,6 +108,67 @@ describe("forkFetch against the bridge backend", () => {
     await expect(ok.json()).resolves.toMatchObject({ kind: "PodList" });
   });
 
+  it("passes raw JSON GET text through without re-encoding and parses error Status text", async () => {
+    const rawList = '{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"a"}}]}';
+    handler = async (command) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_get") return { status: 200, body: rawList };
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+    const base = "https://" + id + ".renderer.freelens.app/api-kube";
+
+    const ok = await forkFetch(base + "/api/v1/pods");
+    expect(ok.status).toBe(200);
+    await expect(ok.json()).resolves.toMatchObject({ kind: "PodList", items: [{ metadata: { name: "a" } }] });
+
+    handler = async (command) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_get") {
+        return {
+          status: 403,
+          body: JSON.stringify({ kind: "Status", status: "Failure", reason: "Forbidden", message: "pods is forbidden", code: 403 }),
+        };
+      }
+      return null;
+    };
+    const denied = await forkFetch(base + "/api/v1/pods");
+    expect(denied.status).toBe(403);
+    const banner = document.querySelector('[data-testid="bridge-error-banner"]');
+    expect(banner?.textContent).toContain("pods is forbidden");
+  });
+
+  it("turns raw watch frames into NDJSON and closes the stream on C", async () => {
+    handler = async (command, args) => {
+      if (command === "invoke_capability") return { contexts: [context] };
+      if (command === "freelens_kube_watch") {
+        const onFrame = args?.onFrame as (frame: unknown) => void;
+        onFrame('D{"type":"ADDED","object":{"kind":"Pod","metadata":{"name":"web-7d9c"}}}');
+        onFrame("C");
+        return args?.channel;
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch(
+      "https://" + id + ".renderer.freelens.app/api-kube/api/v1/namespaces/default/pods?watch=1&resourceVersion=42",
+      { method: "GET" },
+    );
+
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual({
+      type: "ADDED",
+      object: { kind: "Pod", metadata: { name: "web-7d9c" } },
+    });
+    expect((await reader.read()).done).toBe(true);
+  });
+
   it("passes Kubernetes API error statuses through as Status responses", async () => {
     handler = async (command) => {
       if (command === "invoke_capability") return { contexts: [context] };

@@ -111,16 +111,59 @@ describe("bridge handlers", () => {
     await vi.waitFor(() => expect(items).toHaveBeenCalled());
 
     const id = clusterId.clusterIdForContextKey(contexts[0].key);
+    const published = items.mock.calls[0][0] as any[];
 
-    expect(items.mock.calls[0][0]).toEqual([
-      expect.objectContaining({
-        apiVersion: "entity.k8slens.dev/v1alpha1",
-        kind: "KubernetesCluster",
-        metadata: expect.objectContaining({ uid: id, name: "demo" }),
-        spec: expect.objectContaining({ kubeconfigContext: "demo", kubeconfigPath: "/home/user/.kube/config" }),
-        status: { phase: "disconnected" },
-      }),
-    ]);
+    expect(published).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          apiVersion: "entity.k8slens.dev/v1alpha1",
+          kind: "KubernetesCluster",
+          metadata: expect.objectContaining({ uid: id, name: "demo" }),
+          spec: expect.objectContaining({ kubeconfigContext: "demo", kubeconfigPath: "/home/user/.kube/config" }),
+          status: { phase: "disconnected" },
+        }),
+        // Freelens main syncs General entities too; the hotbar's default
+        // Welcome/Catalog buttons need these in the entity registry to run.
+        expect.objectContaining({
+          kind: "General",
+          metadata: expect.objectContaining({ uid: "welcome-page-entity", name: "Welcome Page" }),
+          spec: expect.objectContaining({ path: "/welcome" }),
+        }),
+        expect.objectContaining({
+          kind: "General",
+          metadata: expect.objectContaining({ uid: "catalog-entity", name: "Catalog" }),
+          spec: expect.objectContaining({ path: "/catalog" }),
+        }),
+      ]),
+    );
+  });
+
+  it("relays core store changes to the other frames (Add to Hotbar in a cluster frame)", async () => {
+    const { ipc } = await loadBridge();
+    const updates: unknown[] = [];
+    ipc.ipcRenderer.on("store-sync-renderer:core:lens-hotbar-store", (_event: unknown, model: unknown) => {
+      updates.push(model);
+    });
+
+    const model = { hotbars: [{ id: "h1", name: "Default", items: [] }], activeHotbarId: "h1" };
+    ipc.ipcRenderer.send("store-sync-main:core:lens-hotbar-store", model);
+
+    expect(updates).toEqual([model]);
+    expect(JSON.parse(localStorage.getItem("srelens-freelens:store:lens-hotbar-store") ?? "null")).toEqual(model);
+  });
+
+  it("reuses successful cluster discovery until the cache is invalidated", async () => {
+    const calls = installMock();
+    const { ipc, clusterId } = await loadBridge();
+    const id = clusterId.clusterIdForContextKey(contexts[0].key);
+    const discoveryCalls = () =>
+      calls.filter((call) => call.command === "invoke_capability" && call.id === "k8s.listApiKinds").length;
+
+    await ipc.ipcRenderer.invoke("activate-cluster", { clusterId: id });
+    await ipc.ipcRenderer.invoke("deactivate-cluster", id);
+    await ipc.ipcRenderer.invoke("activate-cluster", { clusterId: id });
+
+    expect(discoveryCalls()).toBe(1);
   });
 
   it("activates a cluster with resource discovery and syncs its state", async () => {

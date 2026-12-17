@@ -38,7 +38,7 @@ the layer underneath it, which in Freelens is Electron's main process plus
 | `ipcRenderer.invoke/send/on` channels handled by main-process features | `src/bridge/handlers.ts` and `src/bridge/helm-ipc.ts`: the "main-process shim", implemented in TypeScript on top of srelens capabilities (`invoke("invoke_capability", …)`), Tauri commands and `localStorage` |
 | `fetch` to `https://<clusterId>.renderer.freelens.app/api-kube/…` routed by `freelens-proxy` to the cluster | `src/bridge/fetch.ts`: GETs go to Rust bridge commands; writes go to srelens capabilities (`src/bridge/mutations.ts`) |
 | `fetch` to `https://<clusterId>.renderer.freelens.app/api/…` (old freelens-proxy main routes) | `src/bridge/proxy-api.ts`: port-forward, metrics and Helm routes over srelens commands/capabilities and the local `helm` CLI |
-| Cluster frames served from `<clusterId>.renderer.freelens.app` (a separate Electron frame with nodeIntegration) | Same-origin iframe `/cluster-frame.html?clusterId=…`; the iframe has no Tauri IPC, so `src/bridge/transport.ts` relays its `invoke`/stream requests through `window.postMessage` to the root frame |
+| Cluster frames served from `<clusterId>.renderer.freelens.app` (a separate Electron frame with nodeIntegration) | Same-origin iframe `/cluster-frame.html?clusterId=…`; `src/bridge/transport.ts` relays its `invoke`, listener and stream requests through `window.postMessage` to the root frame. Tauri can inject `__TAURI_INTERNALS__` into the iframe, but channel callbacks registered there are unreachable: Rust delivers `Channel` frames via the webview's main frame, so `hasTauri()` is false inside cluster frames |
 | `clusterId` from kubeconfig-derived cluster store | Deterministic hostname-safe id derived from srelens's context key: `ctx` + 16 hex chars (`src/bridge/cluster-id.ts`) |
 | WebSocket shell terminal (`TerminalApi` → `/api?shellToken=…`) | `src/bridge/terminal.ts`: `BridgeTerminalApi` runs `start_pod_exec`/`start_terminal` sessions and feeds their Channel frames into Freelens's `TerminalApi` event protocol |
 | `freelens-proxy` certificate, custom proxy origins | DI overrides in `src/bridge/register.ts` (`hostedClusterId`, `apiBaseServerAddress`, `clusterApiAddress`, `fetchImplementationInjectionToken`, `createTerminalApiInjectable`, `createStandaloneTerminalApiInjectable`) |
@@ -64,7 +64,16 @@ its `initial-cluster-state-sync` reads the state already persisted in
   `localStorage`. Renderer-side store updates are accepted on
   `store-sync-main:core:<name>`.
 - **Catalog**: `catalog:init` publishes `catalog:items` with one
-  `KubernetesCluster` entity per kubeconfig context.
+  `KubernetesCluster` entity per kubeconfig context plus Freelens's DI-registered
+  General entities (Welcome Page, Catalog, Terminal, Extensions, Preferences).
+  Those app entities are what the catalog's General category lists and what the
+  hotbar's default pinned Welcome Page / Catalog icons run; without them the
+  icons render disabled and clicks do nothing.
+- **Shared core stores**: a `store-sync-main:core:<name>` update in any frame is
+  persisted and re-emitted as `store-sync-renderer:core:<name>`. Updates made
+  inside a cluster frame are relayed through the root frame to every other
+  frame (Freelens main pushes store changes to each WebContents), so "Add to
+  Hotbar" in a cluster frame updates the root frame's hotbar and vice versa.
 - **Cluster lifecycle**: `activate-cluster` discovers the cluster's listable
   kinds via `k8s.listApiKinds` and fills `knownResources`/`resourcesToShow`.
   Discovery tries aggregated discovery first (two requests); when that is
@@ -75,7 +84,9 @@ its `initial-cluster-state-sync` reads the state already persisted in
   the state in `localStorage` for `initial-cluster-state-sync`). If discovery
   fails outright, the built-in resource list is used so the frame still has
   routes and a sidebar, and the error banner explains what failed.
-  `deactivate-cluster` disconnects.
+  Successful discovery is cached per cluster for five minutes (cleared by
+  kubeconfig changes), so reopening a cluster does not repeat the API
+  round-trips. `deactivate-cluster` disconnects.
 - **Helm**: `list-helm-releases` / `get-helm-release` map to
   `k8s.listHelmReleases` / `k8s.getHelmRelease` (release Secrets, no helm
   binary needed); repository preference channels list/remove local Helm
@@ -93,6 +104,26 @@ credentials, exec plugins and OIDC handling every capability uses). Read
 requests use Freelens's 30 s default request budget at minimum rather than
 srelens's 8 s single-call budget, so a slow cluster's list is not cut off.
 
+Performance choices on the read path:
+
+- **GET responses stay raw JSON.** `freelens_kube_get` uses
+  `Client::request_text` and returns the API server's JSON as text; the fetch
+  bridge puts that text straight into the `Response`. Large ConfigMap, Pod and
+  Deployment lists are parsed once by Freelens's `response.json()` instead of
+  being parsed into a Rust `Value`, re-serialised, stringified in JS and parsed
+  again.
+- **Watches resume from the list's resourceVersion.** `freelens_kube_watch`
+  reads `resourceVersion` from the watch URL and calls `Api::watch` from that
+  version. It sends only changes after the loaded list instead of running a
+  second full list (the old `watcher` path replayed every object as `ADDED`).
+  On the API server's watch timeout it silently reconnects from the last seen
+  version; a Kubernetes `ERROR` event (for example 410 Gone) is forwarded so
+  Freelens reloads and retries.
+- **Watch events use raw NDJSON lines.** The watch command sends string frames
+  (`D` + raw event JSON, `E` + stream error, `C` + clean end) and the fetch
+  bridge appends them to the NDJSON stream without parsing and re-stringifying
+  every event in JS.
+
 When a cluster request or kubeconfig lookup fails, the bridge shows the error
 (status, path, server URL and the full Kubernetes/bridge cause chain) in a
 dismissible banner in the affected page and logs it to
@@ -107,8 +138,8 @@ verification & retry (insecure)" action; the preference is stored in
 
 | Tauri command | Purpose | Renderer mapping |
 | --- | --- | --- |
-| `freelens_kube_get` | `GET` any `/api/…` or `/apis/…` path (list or single object); non-2xx answers come back as `{status, body}` Kubernetes `Status` objects | Any non-watch, non-log `/api-kube` GET, including `…/scale` |
-| `freelens_kube_watch` / `freelens_kube_watch_stop` | Generic kube-rs `watcher` over the parsed API path (label/field selectors supported); frames `{type: ADDED\|MODIFIED\|DELETED, object}`, `ERROR` ends the stream so Freelens reconnects | `?watch=true` requests, streamed as NDJSON into a `ReadableStream` |
+| `freelens_kube_get` | `GET` any `/api/…` or `/apis/…` path (list or single object); body is raw JSON text; non-2xx answers come back as `{status, body}` Kubernetes `Status` JSON text | Any non-watch, non-log `/api-kube` GET, including `…/scale` |
+| `freelens_kube_watch` / `freelens_kube_watch_stop` | kube-rs `Api::watch` over the parsed API path (label/field selectors and the list's `resourceVersion` supported), reconnecting on watch timeout; string frames `D` + `{type: ADDED\|MODIFIED\|DELETED, object}` JSON, or `D` + `{type: ERROR, object: Status}` then `C`, or `E` + message | `?watch=true` requests, streamed as NDJSON into a `ReadableStream` |
 | `freelens_pod_logs` | One-shot pod log read (`container`, `previous`, `timestamps`, `tailLines`, `sinceSeconds`, `sinceTime`) | Non-follow `…/pods/<pod>/log` requests |
 | `freelens_kube_logs` / `freelens_kube_logs_stop` | Follow-mode pod log stream (`{kind: chunk\|end\|error}` frames) | `…/pods/<pod>/log?follow=true` |
 | `freelens_prometheus_range` | Prometheus `query_range` through the Kubernetes API server's Service proxy (`/api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/api/v1/query_range`), returning Prometheus's own JSON | `POST /api/metrics` queries after `k8s.prometheusDiscover` picks a backend |
@@ -267,6 +298,10 @@ end-to-end to Rust commands/capabilities for real clusters:
     Close Window. The KubeCanopy window keeps its native OS title bar, so the
     renderer's own minimize/maximize/close buttons are hidden to avoid a second
     set.
+16. **Hotbar and catalog shortcuts**: the default Welcome Page and Catalog
+    hotbar icons run the real General entities; adding/removing a cluster from
+    the catalog pin or the cluster-sidebar menu updates the root hotbar from
+    either frame, and pinned icons navigate back to their entity.
 
 Because the read bridge is generic over Kubernetes API paths, every read-only
 Freelens list/detail/YAML screen using `KubeApi`/`KubeJsonApi` works the same
