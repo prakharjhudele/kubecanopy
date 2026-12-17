@@ -83,6 +83,7 @@ async function loadBridge() {
 describe("bridge handlers", () => {
   beforeEach(() => {
     localStorage.clear();
+    document.body.innerHTML = "";
     installMock();
   });
 
@@ -141,6 +142,32 @@ describe("bridge handlers", () => {
     await ipc.ipcRenderer.invoke("deactivate-cluster", id);
     expect(states[1]).toMatchObject({ clusterId: id, state: { disconnected: true, ready: false } });
     await expect(ipc.ipcRenderer.invoke("activate-cluster", { clusterId: "ctxmissing" })).rejects.toThrow("Unknown cluster");
+  });
+
+  it("falls back to built-in resources when discovery fails or times out", async () => {
+    const { ipc, clusterId } = await loadBridge();
+    const id = clusterId.clusterIdForContextKey(contexts[0].key);
+    const mock = (globalThis as any).__SRELENS_BRIDGE_MOCK__;
+    const invoke = mock.invoke;
+
+    mock.invoke = async (command: string, args?: Record<string, any>) => {
+      if (command === "invoke_capability" && args?.id === "k8s.listApiKinds") {
+        throw new Error("API discovery timed out");
+      }
+      return invoke(command, args);
+    };
+
+    const states: any[] = [];
+    ipc.ipcRenderer.on("cluster-state-sync", (_event: unknown, value: unknown) => states.push(value));
+    await ipc.ipcRenderer.invoke("activate-cluster", { clusterId: id });
+
+    expect(states[0]?.state.ready).toBe(true);
+    expect(states[0]?.state.resourcesToShow).toEqual(
+      expect.arrayContaining(["pods", "nodes", "namespaces", "events", "apps/deployments"]),
+    );
+    expect(document.querySelector('[data-testid="bridge-error-banner"]')?.textContent).toContain(
+      "Cluster discovery failed",
+    );
   });
 
   it("answers the app-level channels the shell asks for while booting", async () => {

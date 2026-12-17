@@ -54,4 +54,23 @@ describe("bridge ipc", () => {
 
     expect(prefixes).toEqual(["store-sync-main:core:lens-user-store", "exact"]);
   });
+
+  it("delivers host messages broadcast from the root frame into a cluster frame", async () => {
+    const { ipcRenderer, installHostEventBridge } = await loadIpc();
+    installHostEventBridge();
+    const seen: unknown[] = [];
+    ipcRenderer.on("cluster-state-sync", (_event: unknown, value: unknown) => seen.push(value));
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          __srelensCanopyHostEvent: "host-event",
+          channel: "cluster-state-sync",
+          args: [{ clusterId: "ctx-demo", state: { ready: true, disconnected: false } }],
+        },
+      }),
+    );
+
+    expect(seen).toEqual([{ clusterId: "ctx-demo", state: { ready: true, disconnected: false } }]);
+  });
 });

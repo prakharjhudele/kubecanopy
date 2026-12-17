@@ -35,6 +35,7 @@ import { routingFeature } from "@freelensapp/routing";
 import { createContainer } from "@ogre-tools/injectable";
 import { registerMobX } from "@ogre-tools/injectable-extension-for-mobx";
 import { runInAction } from "mobx";
+import { installHostEventBridge } from "./bridge/ipc";
 import { installParentRelay } from "./bridge/transport";
 import { registerInjectables as registerCommonInjectables } from "./common/register-injectables";
 import { registerInjectables as registerRendererInjectables } from "./renderer/register-injectables";
@@ -75,7 +76,9 @@ runInAction(() => {
 });
 
 // The root frame is the only frame that can talk to Tauri; it relays for the
-// cluster-frame iframes.
+// cluster-frame iframes. Host messages from the main-process shim are
+// broadcast to cluster frames too, as Electron main does for its WebContents.
+installHostEventBridge();
 installParentRelay();
 
 const startApplication = di.inject(startApplicationInjectionToken);

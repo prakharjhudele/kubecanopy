@@ -36,8 +36,11 @@ export function hasRequestHandler(channel: string): boolean {
   return requestHandlers.has(channel);
 }
 
-/** Delivers a message to every listener registered with ipcRenderer.on. */
-export function emitFromHost(channel: string, ...args: any[]): void {
+/**
+ * Delivers one host/main-process message to the listeners in this frame.
+ * Exported so the cross-frame relay can feed cluster-frame iframes.
+ */
+export function dispatchHostMessage(channel: string, args: any[]): void {
   const set = listeners.get(channel);
   if (!set || set.size === 0) return;
   const event: IpcRendererEvent = { senderId: 0, ports: [] };
@@ -48,6 +51,52 @@ export function emitFromHost(channel: string, ...args: any[]): void {
       console.error("[bridge] listener for " + channel + " threw", error);
     }
   }
+}
+
+const HOST_EVENT_KEY = "__srelensCanopyHostEvent";
+
+/**
+ * Delivers a message to every listener registered with ipcRenderer.on.
+ *
+ * In Freelens each cluster view is its own WebContents and the Electron main
+ * process broadcasts host messages (cluster-state-sync, catalog:items, ...)
+ * to all of them. A cluster view here is an iframe whose ipcRenderer shim is
+ * local to that frame, so the root frame's host messages must also be posted
+ * to child frames. Without this a cluster frame activated after its app
+ * started never learns that the cluster became ready (cluster-state-sync),
+ * so initClusterFrame waits forever and the frame stays empty.
+ */
+export function emitFromHost(channel: string, ...args: any[]): void {
+  dispatchHostMessage(channel, args);
+
+  if (typeof window === "undefined") return;
+  try {
+    if (window.parent !== window) return;
+    const message = { [HOST_EVENT_KEY]: "host-event", channel, args };
+    for (let index = 0; index < window.frames.length; index++) {
+      try {
+        window.frames[index]?.postMessage(message, "*");
+      } catch {
+        // A frame that went away cannot be posted to.
+      }
+    }
+  } catch {
+    // Cross-origin parent/frames: this frame has no host role.
+  }
+}
+
+let hostEventBridgeInstalled = false;
+
+/** Listens for host messages broadcast by the root frame (no-op in root). */
+export function installHostEventBridge(): void {
+  if (typeof window === "undefined" || hostEventBridgeInstalled) return;
+  hostEventBridgeInstalled = true;
+  window.addEventListener("message", (messageEvent: MessageEvent) => {
+    const data = messageEvent.data;
+    if (!data || data[HOST_EVENT_KEY] !== "host-event") return;
+    if (typeof data.channel !== "string" || !Array.isArray(data.args)) return;
+    dispatchHostMessage(data.channel, data.args);
+  });
 }
 
 async function dispatchRequest(channel: string, args: any[]): Promise<unknown> {

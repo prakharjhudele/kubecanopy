@@ -218,6 +218,45 @@ function writeClusterState(clusterId: string, state: ClusterState): void {
   }
 }
 
+/**
+ * Built-in resources shown when API discovery fails or times out. Without
+ * this the cluster frame has no enabled routes or sidebar items and looks
+ * blank even when individual list requests would work.
+ */
+const FALLBACK_API_KINDS: ApiKind[] = [
+  { group: "", version: "v1", kind: "Pod", plural: "pods", namespaced: true },
+  { group: "", version: "v1", kind: "Node", plural: "nodes", namespaced: false },
+  { group: "", version: "v1", kind: "Namespace", plural: "namespaces", namespaced: false },
+  { group: "", version: "v1", kind: "Service", plural: "services", namespaced: true },
+  { group: "", version: "v1", kind: "ConfigMap", plural: "configmaps", namespaced: true },
+  { group: "", version: "v1", kind: "Secret", plural: "secrets", namespaced: true },
+  { group: "", version: "v1", kind: "Event", plural: "events", namespaced: true },
+  { group: "", version: "v1", kind: "PersistentVolumeClaim", plural: "persistentvolumeclaims", namespaced: true },
+  { group: "", version: "v1", kind: "ServiceAccount", plural: "serviceaccounts", namespaced: true },
+  { group: "apps", version: "v1", kind: "Deployment", plural: "deployments", namespaced: true },
+  { group: "apps", version: "v1", kind: "DaemonSet", plural: "daemonsets", namespaced: true },
+  { group: "apps", version: "v1", kind: "ReplicaSet", plural: "replicasets", namespaced: true },
+  { group: "apps", version: "v1", kind: "StatefulSet", plural: "statefulsets", namespaced: true },
+  { group: "batch", version: "v1", kind: "Job", plural: "jobs", namespaced: true },
+  { group: "batch", version: "v1", kind: "CronJob", plural: "cronjobs", namespaced: true },
+  { group: "networking.k8s.io", version: "v1", kind: "Ingress", plural: "ingresses", namespaced: true },
+  { group: "rbac.authorization.k8s.io", version: "v1", kind: "Role", plural: "roles", namespaced: true },
+  { group: "rbac.authorization.k8s.io", version: "v1", kind: "RoleBinding", plural: "rolebindings", namespaced: true },
+  { group: "rbac.authorization.k8s.io", version: "v1", kind: "ClusterRole", plural: "clusterroles", namespaced: false },
+  { group: "rbac.authorization.k8s.io", version: "v1", kind: "ClusterRoleBinding", plural: "clusterrolebindings", namespaced: false },
+  { group: "apiextensions.k8s.io", version: "v1", kind: "CustomResourceDefinition", plural: "customresourcedefinitions", namespaced: false },
+];
+
+function apiKindsToResources(kinds: ApiKind[]): KubeApiResource[] {
+  return kinds.map((kind) => ({
+    kind: kind.kind,
+    group: kind.group,
+    version: kind.version,
+    apiName: kind.plural,
+    namespaced: kind.namespaced,
+  }));
+}
+
 async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState> {
   let knownResources: KubeApiResource[] = [];
   let resourcesToShow: string[] = [];
@@ -227,19 +266,15 @@ async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState
       context: backendContext(ctx),
     });
 
-    knownResources = out.kinds.map((kind) => ({
-      kind: kind.kind,
-      group: kind.group,
-      version: kind.version,
-      apiName: kind.plural,
-      namespaced: kind.namespaced,
-    }));
+    knownResources = apiKindsToResources(Array.isArray(out.kinds) ? out.kinds : []);
     resourcesToShow = knownResources.map(formatKubeApiResource);
   } catch (error) {
-    console.warn("[bridge] k8s.listApiKinds failed; cluster connected without resource discovery", error);
+    console.warn("[bridge] k8s.listApiKinds failed; showing the built-in resource fallback", error);
     const detail =
       (ctx.server ? "Server " + ctx.server + " — " : "") + "k8s.listApiKinds: " + bridgeErrorMessage(error);
     reportBridgeError("Cluster discovery failed", detail, tlsErrorAction(ctx, detail));
+    knownResources = apiKindsToResources(FALLBACK_API_KINDS);
+    resourcesToShow = knownResources.map(formatKubeApiResource);
   }
 
   return {

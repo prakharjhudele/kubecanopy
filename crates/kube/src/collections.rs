@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use futures::StreamExt;
 use kube::core::{Expression, Selector, SelectorExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -854,60 +855,212 @@ pub fn list_api_kinds_capability(cache: std::sync::Arc<crate::client_cache::Clie
             let cache = cache.clone();
             async move {
                 let client = cache.get(&input.context).await.map_err(CapabilityError::Handler)?;
-                let discovery = discover(&client).await?;
-                Ok(ListApiKindsOut { kinds: api_kinds(&discovery) })
+                let kinds = discover(&client).await?;
+                Ok(ListApiKindsOut { kinds })
             }
         },
     )
 }
 
-/// Discovery over the cluster's API. Prefer aggregated discovery (2 requests,
-/// Kubernetes 1.30+): the classic algorithm issues one request per API group
-/// sequentially (N+2 total), which on a cluster with many CRDs or a slow link
-/// easily exceeded the per-request timeout even though each individual
-/// request answered in time. Fall back to classic discovery for servers
-/// without aggregated discovery, with a budget sized for its many requests.
-async fn discover(client: &kube::Client) -> Result<kube::Discovery, CapabilityError> {
+struct ClassicTarget {
+    group: String,
+    version: String,
+    group_version: String,
+    core: bool,
+}
+
+async fn fetch_with_retry<T, Fut>(
+    label: &str,
+    per_call: std::time::Duration,
+    attempts: usize,
+    mut call: impl FnMut() -> Fut,
+) -> Result<T, String>
+where
+    Fut: std::future::Future<Output = Result<T, kube::Error>>,
+{
+    let mut last_error = String::new();
+    for attempt in 0..attempts {
+        match tokio::time::timeout(per_call, call()).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => last_error = crate::error_chain(&error),
+            Err(_) => last_error = format!("timed out after {}s", per_call.as_secs()),
+        }
+        if attempt + 1 < attempts {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
+    Err(format!("{label} failed: {last_error}"))
+}
+
+/// Discovery over the cluster's API, following what Freelens's working proxy
+/// does when aggregated discovery is unavailable:
+///
+/// - `/api` and `/apis` are retried on transient errors;
+/// - each group's resource list is fetched concurrently (limit 5), each with
+///   its own timeout;
+/// - one dead or forbidden group (an aggregated API server that is down, say)
+///   only drops that group's kinds; it does not fail discovery for the rest.
+///
+/// The previous implementation wrapped kube-rs `Discovery::run()` (N+2
+/// sequential requests, aborting on the first error) in one short timeout,
+/// which timed out or failed entirely on real clusters with many API groups.
+async fn discover_classic(
+    client: &kube::Client,
+    per_call: std::time::Duration,
+) -> Result<Vec<ApiKind>, String> {
+    let groups = fetch_with_retry("GET /apis", per_call, 2, || client.list_api_groups()).await?;
+    let core = fetch_with_retry("GET /api", per_call, 2, || client.list_core_api_versions()).await?;
+
+    let mut targets: Vec<ClassicTarget> = Vec::new();
+    if let Some(version) = core.versions.first() {
+        targets.push(ClassicTarget {
+            group: String::new(),
+            version: version.clone(),
+            group_version: version.clone(),
+            core: true,
+        });
+    }
+    for group in &groups.groups {
+        let Some(preferred) = group
+            .preferred_version
+            .as_ref()
+            .or_else(|| group.versions.first())
+        else {
+            continue;
+        };
+        let version = preferred.version.clone();
+        let group_version = if preferred.group_version.is_empty() {
+            format!("{}/{}", group.name, version)
+        } else {
+            preferred.group_version.clone()
+        };
+        targets.push(ClassicTarget {
+            group: group.name.clone(),
+            version,
+            group_version,
+            core: false,
+        });
+    }
+
+    let results = futures::stream::iter(targets)
+        .map(|target| {
+            let client = client.clone();
+            async move {
+                let outcome = if target.core {
+                    match tokio::time::timeout(per_call, client.list_core_api_resources(&target.version))
+                        .await
+                    {
+                        Ok(Ok(list)) => Ok(list),
+                        Ok(Err(error)) => Err(crate::error_chain(&error)),
+                        Err(_) => Err(format!("timed out after {}s", per_call.as_secs())),
+                    }
+                } else {
+                    match tokio::time::timeout(
+                        per_call,
+                        client.list_api_group_resources(&target.group_version),
+                    )
+                    .await
+                    {
+                        Ok(Ok(list)) => Ok(list),
+                        Ok(Err(error)) => Err(crate::error_chain(&error)),
+                        Err(_) => Err(format!("timed out after {}s", per_call.as_secs())),
+                    }
+                };
+                (target, outcome)
+            }
+        })
+        .buffer_unordered(5)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut kinds = Vec::new();
+    let mut errors = Vec::new();
+    for (target, outcome) in results {
+        match outcome {
+            Ok(list) => {
+                for resource in list.resources {
+                    if resource.name.contains('/') {
+                        continue;
+                    }
+                    if resource.kind.is_empty()
+                        || !resource.verbs.iter().any(|verb| verb == "list")
+                    {
+                        continue;
+                    }
+                    kinds.push(ApiKind {
+                        group: target.group.clone(),
+                        version: target.version.clone(),
+                        kind: resource.kind,
+                        plural: resource.name,
+                        namespaced: resource.namespaced,
+                    });
+                }
+            }
+            Err(error) => errors.push(format!(
+                "{}: {error}",
+                if target.core {
+                    format!("/api/{}", target.version)
+                } else {
+                    format!("/apis/{}", target.group_version)
+                }
+            )),
+        }
+    }
+
+    if kinds.is_empty() {
+        let detail = if errors.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", errors.join("; "))
+        };
+        return Err(format!("API discovery found no listable kinds{detail}"));
+    }
+
+    kinds.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.group.cmp(&b.group)));
+    kinds.dedup_by(|a, b| a.kind == b.kind && a.group == b.group);
+    Ok(kinds)
+}
+
+async fn discover(client: &kube::Client) -> Result<Vec<ApiKind>, CapabilityError> {
     let per_request = crate::connect::request_timeout();
+    // Two aggregated requests may each take as long as Freelens's 30 s k8s
+    // request budget; classic discovery is N+2 requests, run concurrently in
+    // batches of five with their own 30 s caps.
     let aggregated_budget = per_request
         .saturating_mul(2)
-        .max(std::time::Duration::from_secs(15));
+        .max(std::time::Duration::from_secs(60));
     let classic_budget = per_request
         .saturating_mul(8)
-        .max(std::time::Duration::from_secs(60));
+        .max(std::time::Duration::from_secs(180));
+    let per_call = per_request.max(std::time::Duration::from_secs(30));
 
     let aggregated =
         tokio::time::timeout(aggregated_budget, kube::Discovery::new(client.clone()).run_aggregated())
             .await;
-
-    match aggregated {
-        Ok(Ok(discovery)) => Ok(discovery),
-        aggregated_failure => {
-            let classic = tokio::time::timeout(classic_budget, kube::Discovery::new(client.clone()).run())
-                .await;
-            match classic {
-                Ok(Ok(discovery)) => Ok(discovery),
-                Ok(Err(error)) => {
-                    let mut message = format!("API discovery failed: {}", crate::error_chain(&error));
-                    match aggregated_failure {
-                        Ok(Err(aggregated_error)) => message.push_str(&format!(
-                            " (aggregated discovery: {})",
-                            crate::error_chain(&aggregated_error)
-                        )),
-                        Err(_) => message.push_str(&format!(
-                            " (aggregated discovery timed out after {}s)",
-                            aggregated_budget.as_secs()
-                        )),
-                        Ok(Ok(_)) => {}
-                    }
-                    Err(CapabilityError::Handler(message))
-                }
-                Err(_) => Err(CapabilityError::Handler(format!(
-                    "API discovery timed out: classic discovery did not finish within {}s",
-                    classic_budget.as_secs()
-                ))),
+    let aggregated_error = match aggregated {
+        Ok(Ok(discovery)) => {
+            let kinds = api_kinds(&discovery);
+            if !kinds.is_empty() {
+                return Ok(kinds);
             }
+            "aggregated discovery returned no kinds".to_string()
         }
+        Ok(Err(error)) => crate::error_chain(&error),
+        Err(_) => format!(
+            "aggregated discovery timed out after {}s",
+            aggregated_budget.as_secs()
+        ),
+    };
+
+    match tokio::time::timeout(classic_budget, discover_classic(client, per_call)).await {
+        Ok(Ok(kinds)) => Ok(kinds),
+        Ok(Err(classic_error)) => Err(CapabilityError::Handler(format!(
+            "API discovery failed: {classic_error} (aggregated discovery: {aggregated_error})"
+        ))),
+        Err(_) => Err(CapabilityError::Handler(format!(
+            "API discovery timed out: classic discovery did not finish within {}s (aggregated discovery: {aggregated_error})",
+            classic_budget.as_secs()
+        ))),
     }
 }
 
@@ -1424,7 +1577,7 @@ mod discovery_tests {
         .to_string()
     }
 
-    async fn fake_discovery_server(aggregated_ok: bool) -> FakeDiscovery {
+    async fn fake_discovery_server(aggregated_ok: bool, broken_group: bool) -> FakeDiscovery {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1515,18 +1668,32 @@ mod discovery_tests {
                         }
                     } else {
                         match path.as_str() {
-                            "/apis" => (
-                                200,
-                                json!({
-                                    "kind": "APIGroupList",
-                                    "apiVersion": "v1",
-                                    "groups": [{
-                                        "name": "apps",
-                                        "versions": [{ "groupVersion": "apps/v1", "version": "v1" }],
-                                        "preferredVersion": { "groupVersion": "apps/v1", "version": "v1" }
-                                    }]
-                                })
-                                .to_string(),
+                            "/apis" => {
+                                let mut groups = vec![json!({
+                                    "name": "apps",
+                                    "versions": [{ "groupVersion": "apps/v1", "version": "v1" }],
+                                    "preferredVersion": { "groupVersion": "apps/v1", "version": "v1" }
+                                })];
+                                if broken_group {
+                                    groups.push(json!({
+                                        "name": "broken",
+                                        "versions": [{ "groupVersion": "broken/v1", "version": "v1" }],
+                                        "preferredVersion": { "groupVersion": "broken/v1", "version": "v1" }
+                                    }));
+                                }
+                                (
+                                    200,
+                                    json!({
+                                        "kind": "APIGroupList",
+                                        "apiVersion": "v1",
+                                        "groups": groups
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            "/apis/broken/v1" => (
+                                500,
+                                status_json(500, "broken aggregated API server"),
                             ),
                             "/apis/apps/v1" => (
                                 200,
@@ -1609,7 +1776,7 @@ mod discovery_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn prefers_aggregated_discovery_with_two_requests() {
-        let server = fake_discovery_server(true).await;
+        let server = fake_discovery_server(true, false).await;
         let out = query_kinds(&server).await;
         let found = kinds(&out);
         assert!(found.contains(&("apps".into(), "Deployment".into())), "{found:?}");
@@ -1623,7 +1790,7 @@ mod discovery_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn falls_back_to_classic_discovery_when_aggregated_is_unsupported() {
-        let server = fake_discovery_server(false).await;
+        let server = fake_discovery_server(false, false).await;
         let out = query_kinds(&server).await;
         let found = kinds(&out);
         assert!(found.contains(&("apps".into(), "Deployment".into())), "{found:?}");
@@ -1633,5 +1800,18 @@ mod discovery_tests {
         let seen = server.seen.lock().unwrap().clone();
         assert!(seen.iter().any(|(path, _)| path == "/apis/apps/v1"), "{seen:?}");
         assert!(seen.iter().any(|(path, _)| path == "/api/v1"), "{seen:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failing_api_group_does_not_fail_all_classic_discovery() {
+        let server = fake_discovery_server(false, true).await;
+        let out = query_kinds(&server).await;
+        let found = kinds(&out);
+        assert!(found.contains(&("apps".into(), "Deployment".into())), "{found:?}");
+        assert!(found.contains(&("".into(), "Pod".into())), "{found:?}");
+        assert!(!found.iter().any(|(group, _)| group == "broken"), "{found:?}");
+
+        let seen = server.seen.lock().unwrap().clone();
+        assert!(seen.iter().any(|(path, _)| path == "/apis/broken/v1"), "{seen:?}");
     }
 }

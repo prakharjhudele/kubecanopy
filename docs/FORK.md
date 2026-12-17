@@ -45,6 +45,19 @@ the layer underneath it, which in Freelens is Electron's main process plus
 
 ### Main-process shim handlers
 
+Freelens runs each cluster view in its own Electron WebContents; the main
+process pushes host messages (`cluster-state-sync`, `catalog:items`, store
+updates) to every renderer. Here cluster views are same-origin iframes in one
+Tauri WebView, each with its own IPC shim, so `emitFromHost` in the root
+frame also posts each host message to child frames (and child frames dispatch
+received host messages to their own `ipcRenderer.on` listeners). Without
+that broadcast a cluster frame that finished booting before activation
+completed never saw `cluster-state-sync`: its `hostedCluster.ready` stayed
+false, `initClusterFrame` waited forever, and the frame stayed blank even
+though activation succeeded. If activation finishes before the frame boots,
+its `initial-cluster-state-sync` reads the state already persisted in
+`localStorage`.
+
 - **Clusters / persistent storage**: `core-persistent-storage-state` for
   `lens-cluster-store` is derived from srelens's `k8s.listContexts`; other
   stores (`lens-user-store`, hotbar, favorites, weblinks, extensions) live in
@@ -53,11 +66,15 @@ the layer underneath it, which in Freelens is Electron's main process plus
 - **Catalog**: `catalog:init` publishes `catalog:items` with one
   `KubernetesCluster` entity per kubeconfig context.
 - **Cluster lifecycle**: `activate-cluster` discovers the cluster's listable
-  kinds via `k8s.listApiKinds` (aggregated discovery first, two requests;
-  classic per-group discovery as a fallback with a larger budget), fills
-  `knownResources`/`resourcesToShow` and
-  broadcasts `cluster-state-sync` (state is persisted in `localStorage` so
-  cluster iframes see it through `initial-cluster-state-sync`);
+  kinds via `k8s.listApiKinds` and fills `knownResources`/`resourcesToShow`.
+  Discovery tries aggregated discovery first (two requests); when that is
+  unavailable or fails it follows Freelens's classic discovery: `/api` and
+  `/apis` are retried, then each group's resource list is fetched
+  concurrently (limit 5) with its own 30 s cap, and a failing group only drops
+  that group's kinds. The bridge broadcasts `cluster-state-sync` (and persists
+  the state in `localStorage` for `initial-cluster-state-sync`). If discovery
+  fails outright, the built-in resource list is used so the frame still has
+  routes and a sidebar, and the error banner explains what failed.
   `deactivate-cluster` disconnects.
 - **Helm**: `list-helm-releases` / `get-helm-release` map to
   `k8s.listHelmReleases` / `k8s.getHelmRelease` (release Secrets, no helm
@@ -72,7 +89,9 @@ the layer underneath it, which in Freelens is Electron's main process plus
 ### Kube API bridge (Rust, `apps/desktop/src-tauri/src/freelens_bridge.rs`)
 
 All cluster commands use srelens's shared `ClientCache` (the same kubeconfig
-credentials, exec plugins and OIDC handling every capability uses).
+credentials, exec plugins and OIDC handling every capability uses). Read
+requests use Freelens's 30 s default request budget at minimum rather than
+srelens's 8 s single-call budget, so a slow cluster's list is not cut off.
 
 When a cluster request or kubeconfig lookup fails, the bridge shows the error
 (status, path, server URL and the full Kubernetes/bridge cause chain) in a

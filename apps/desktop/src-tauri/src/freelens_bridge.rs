@@ -112,6 +112,14 @@ fn validate_api_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Freelens's main-process k8s requests default to a 30 s timeout; the srelens
+/// capability budget defaults to 8 s and is meant for single-call tools. Use at
+/// least the Freelens budget for the bridge's reads so a slow cluster's list
+/// is not cut off before it answers.
+fn bridge_read_timeout() -> std::time::Duration {
+    request_timeout().max(std::time::Duration::from_secs(30))
+}
+
 /// Opt-in TLS-verification bypass for one cluster context, toggled from the
 /// bridge error banner when the user accepts connecting despite a certificate
 /// verification error (the preference is persisted by the renderer).
@@ -162,7 +170,7 @@ pub async fn freelens_kube_get(
         .body(Vec::new())
         .map_err(|e| format!("invalid request path: {e}"))?;
 
-    match tokio::time::timeout(request_timeout(), client.request::<Value>(request)).await {
+    match tokio::time::timeout(bridge_read_timeout(), client.request::<Value>(request)).await {
         Ok(Ok(body)) => Ok(KubeResponse { status: 200, body }),
         Ok(Err(error)) => kube_error_response(error),
         Err(_) => Ok(failure(
@@ -576,7 +584,7 @@ pub async fn freelens_prometheus_range(
         .body(Vec::new())
         .map_err(|e| format!("invalid metrics request path: {e}"))?;
 
-    match tokio::time::timeout(request_timeout(), client.request::<Value>(request)).await {
+    match tokio::time::timeout(bridge_read_timeout(), client.request::<Value>(request)).await {
         Ok(Ok(body)) => Ok(KubeResponse { status: 200, body }),
         Ok(Err(error)) => kube_error_response(error),
         Err(_) => Ok(failure(
@@ -732,6 +740,11 @@ pub async fn freelens_helm_repo_remove(name: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_reads_use_at_least_freelens_thirty_second_budget() {
+        assert!(bridge_read_timeout() >= std::time::Duration::from_secs(30));
+    }
 
     #[test]
     fn api_paths_are_restricted_to_kubernetes_reads() {
