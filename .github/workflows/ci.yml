@@ -471,7 +471,10 @@ jobs:
   # macOS 27 Mac (docs/extensions/testing.md records the measurements).
   macos-watchdog:
     name: macOS watchdog
-    runs-on: macos-latest
+    # macos-latest now maps to the macOS 26 arm64 image, whose pool can leave
+    # this job queued until GitHub cancels it; macos-15 is the separate
+    # macOS 15 arm64 pool (and matches the older macOS this test targets).
+    runs-on: macos-15
     # A hang stops here, not at the 6-hour default.
     timeout-minutes: 20
     permissions:
