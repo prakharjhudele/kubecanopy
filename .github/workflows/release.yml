@@ -44,7 +44,10 @@ jobs:
       matrix:
         include:
           - label: macos-arm64
-            platform: macos-latest
+            # macos-latest currently maps to the macOS 26 arm64 image, whose
+            # pool can sit queued until GitHub cancels the job; macos-15 is
+            # the separate macOS 15 arm64 pool.
+            platform: macos-15
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin --config src-tauri/macos-launcher.conf.json
           - label: macos-x64
