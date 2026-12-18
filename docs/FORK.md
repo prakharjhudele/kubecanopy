@@ -307,8 +307,12 @@ end-to-end to Rust commands/capabilities for real clusters:
     picker (`freelens_pick_paths`); selected entries persist in the
     `lens-user-store` preference and are expanded by
     `freelens_expand_kubeconfig_paths` into the additional `paths` passed to
-    `k8s.listContexts`. The host watcher also scans synced folders and emits
-    `kubeconfig-changed` when files appear, refresh, or disappear.
+    `k8s.listContexts`. Folder discovery validates each non-hidden file's
+    content rather than its extension, so valid kubeconfigs with custom names
+    such as `*.kfg` are picked up just like `config` / `*.yaml` (Freelens also
+    keys folder sync on content). The host watcher scans synced folders and
+    direct synced files and emits `kubeconfig-changed` when files appear,
+    refresh, or disappear.
 15. **Window actions and the hamburger menu**: minimize/maximize/close requests
     (including double-clicking the Freelens top bar) go to the host through
     `freelens_window_action`; the hamburger opens a native Tauri popup menu

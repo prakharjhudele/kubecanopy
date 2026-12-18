@@ -196,16 +196,11 @@ fn collect_kubeconfigs_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf
         }
         if path.is_dir() {
             collect_kubeconfigs_recursive(&path, depth + 1, out);
-        } else if path.is_file() {
-            let is_likely_config = name == "config"
-                || name.ends_with(".yaml")
-                || name.ends_with(".yml")
-                || name.ends_with(".conf")
-                || name.ends_with(".config")
-                || !name.contains('.');
-            if is_likely_config && is_valid_kubeconfig_file(&path) {
-                out.push(path);
-            }
+        } else if path.is_file() && is_valid_kubeconfig_file(&path) {
+            // Freelens's kubeconfig folder sync keys on content, not filename
+            // extension (files such as my-cluster.kfg work). Match that: a
+            // non-hidden file is accepted whenever it parses as a kubeconfig.
+            out.push(path);
         }
     }
 }
@@ -1829,6 +1824,10 @@ mod tests {
         let valid_file = nested_dir.join("config.yaml");
         std::fs::write(&valid_file, valid_yaml).unwrap();
 
+        // A valid kubeconfig with a custom extension, also nested
+        let kfg_file = nested_dir.join("team.kfg");
+        std::fs::write(&kfg_file, valid_yaml).unwrap();
+
         // Excluded cache directory
         let cache_dir = root.join("cache");
         std::fs::create_dir_all(&cache_dir).unwrap();
@@ -1860,9 +1859,10 @@ mod tests {
         .unwrap();
 
         let discovered = discover_kubeconfig_files_in(root);
-        assert_eq!(discovered.len(), 1);
-        assert_eq!(discovered[0], valid_file);
+        assert_eq!(discovered.len(), 2);
+        assert_eq!(discovered, vec![valid_file.clone(), kfg_file.clone()]);
         assert!(is_valid_kubeconfig_file(&valid_file));
+        assert!(is_valid_kubeconfig_file(&kfg_file));
         assert!(!is_valid_kubeconfig_file(&invalid_file));
         assert!(!is_valid_kubeconfig_file(&other_yaml));
     }
@@ -1930,7 +1930,9 @@ mod proxy_bypass_tests {
             .unwrap();
 
         set_tls_insecure(&pinned, true);
-        let config = config_for_context(&[source.clone()], &pinned).await.unwrap();
+        let config = config_for_context(&[source.clone()], &pinned)
+            .await
+            .unwrap();
         assert!(config.accept_invalid_certs);
         let bearer = config_for_context_with_bearer(&[source.clone()], &pinned, "tok")
             .await

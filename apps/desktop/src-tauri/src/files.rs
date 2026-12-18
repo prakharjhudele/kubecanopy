@@ -31,8 +31,16 @@ pub async fn save_bytes_file<R: Runtime>(
     save_with_dialog(&app, &filename, &content)
 }
 
-fn save_with_dialog<R: Runtime>(app: &AppHandle<R>, filename: &str, content: &[u8]) -> Result<Option<String>, String> {
-    let picked = app.dialog().file().set_file_name(filename).blocking_save_file();
+fn save_with_dialog<R: Runtime>(
+    app: &AppHandle<R>,
+    filename: &str,
+    content: &[u8],
+) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(filename)
+        .blocking_save_file();
     let Some(file) = picked else {
         return Ok(None);
     };
@@ -128,11 +136,18 @@ pub fn synced_kubeconfig_files() -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut files: Vec<PathBuf> = Vec::new();
-    for root in roots.iter().filter(|root| root.is_dir()) {
-        for file in srelens_kube::connect::discover_kubeconfig_files_in(root) {
-            if !files.contains(&file) {
-                files.push(file);
+    for root in roots.iter() {
+        if root.is_dir() {
+            for file in srelens_kube::connect::discover_kubeconfig_files_in(root) {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
             }
+        } else if root.is_file()
+            && srelens_kube::connect::is_valid_kubeconfig_file(root)
+            && !files.contains(root)
+        {
+            files.push(root.clone());
         }
     }
     files
@@ -172,7 +187,11 @@ pub fn freelens_expand_kubeconfig_paths(paths: Vec<String>) -> Vec<String> {
 /// Select one or more existing kubeconfig files and return filesystem paths.
 #[tauri::command]
 pub async fn pick_kubeconfig_files<R: Runtime>(app: AppHandle<R>) -> Result<Vec<String>, String> {
-    let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
+    let picked = app
+        .dialog()
+        .file()
+        .blocking_pick_files()
+        .unwrap_or_default();
     picked
         .into_iter()
         .map(|file| {
@@ -215,7 +234,13 @@ fn save_pasted_kubeconfig_to(
     let stem = name
         .unwrap_or_else(|| "pasted".to_string())
         .chars()
-        .map(|character| if character.is_ascii_alphanumeric() || character == '-' { character } else { '-' })
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' {
+                character
+            } else {
+                '-'
+            }
+        })
         .collect::<String>()
         .trim_matches('-')
         .chars()
@@ -225,7 +250,10 @@ fn save_pasted_kubeconfig_to(
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_millis();
-    let file_name = format!("{}-{timestamp}.yaml", if stem.is_empty() { "pasted" } else { &stem });
+    let file_name = format!(
+        "{}-{timestamp}.yaml",
+        if stem.is_empty() { "pasted" } else { &stem }
+    );
     let path = directory.join(file_name);
     fs::write(&path, content).map_err(|error| error.to_string())?;
     Ok(path.to_string_lossy().into_owned())
@@ -262,15 +290,19 @@ current-context: ctx
     #[test]
     fn writes_a_sanitized_timestamped_yaml_and_creates_the_directory() {
         let dir = temp_dir("save");
-        let path = save_pasted_kubeconfig_to(
-            &dir,
-            VALID_KUBECONFIG,
-            Some("My Cluster (prod)!".into()),
-        )
-        .unwrap();
-        let file = std::path::Path::new(&path).file_name().unwrap().to_string_lossy().into_owned();
+        let path =
+            save_pasted_kubeconfig_to(&dir, VALID_KUBECONFIG, Some("My Cluster (prod)!".into()))
+                .unwrap();
+        let file = std::path::Path::new(&path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         // Every non [-a-zA-Z0-9] character became '-', edges trimmed.
-        assert!(file.starts_with("My-Cluster--prod"), "unexpected name: {file}");
+        assert!(
+            file.starts_with("My-Cluster--prod"),
+            "unexpected name: {file}"
+        );
         assert!(file.ends_with(".yaml"), "unexpected name: {file}");
         assert_eq!(fs::read_to_string(&path).unwrap(), VALID_KUBECONFIG);
         let _ = fs::remove_dir_all(&dir);
@@ -283,8 +315,11 @@ current-context: ctx
         let scrubbed =
             save_pasted_kubeconfig_to(&dir, VALID_KUBECONFIG, Some("!!!".into())).unwrap();
         for path in [unnamed, scrubbed] {
-            let file =
-                std::path::Path::new(&path).file_name().unwrap().to_string_lossy().into_owned();
+            let file = std::path::Path::new(&path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             assert!(file.starts_with("pasted-"), "unexpected name: {file}");
         }
         let _ = fs::remove_dir_all(&dir);
@@ -309,14 +344,24 @@ current-context: ctx
         fs::create_dir_all(&nested).unwrap();
         let valid = nested.join("config.yaml");
         fs::write(&valid, VALID_KUBECONFIG).unwrap();
+        // Custom extension with valid kubeconfig content (Freelens folder sync
+        // accepts it; discovery must too).
+        let custom_extension = dir.join("team.kfg");
+        fs::write(&custom_extension, VALID_KUBECONFIG).unwrap();
         fs::write(dir.join("notes.txt"), "not a kubeconfig").unwrap();
 
         let expanded = freelens_expand_kubeconfig_paths(vec![
             dir.to_string_lossy().into_owned(),
             valid.to_string_lossy().into_owned(),
+            custom_extension.to_string_lossy().into_owned(),
             dir.join("missing").to_string_lossy().into_owned(),
         ]);
-        assert_eq!(expanded, vec![valid.to_string_lossy().into_owned()]);
+        let mut expected = vec![
+            valid.to_string_lossy().into_owned(),
+            custom_extension.to_string_lossy().into_owned(),
+        ];
+        expected.sort();
+        assert_eq!(expanded, expected);
         let _ = fs::remove_dir_all(&dir);
     }
 }
