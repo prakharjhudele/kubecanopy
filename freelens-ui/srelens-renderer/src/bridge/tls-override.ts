@@ -5,12 +5,14 @@
 // in localStorage keyed by the srelens context key and pushed to the Rust
 // side, where connect::config_for_context applies it to every client.
 
-import type { BridgeErrorAction } from "./error-banner";
+import { reportBridgeError, type BridgeErrorAction } from "./error-banner";
 import type { ContextDto } from "./contexts";
 import { invokeCommand } from "./transport";
 
 const STORAGE_KEY = "srelens-freelens:tls-insecure";
 const synced = new Map<string, boolean>();
+const pendingAuto = new Map<string, Promise<void>>();
+const autoNotified = new Set<string>();
 
 function contextId(ctx: ContextDto): string {
   return ctx.pinnedId ?? ctx.name;
@@ -47,6 +49,8 @@ export function isClusterTlsInsecure(key: string): boolean {
 
 export function resetTlsOverridesForTests(): void {
   synced.clear();
+  pendingAuto.clear();
+  autoNotified.clear();
   try {
     globalThis.localStorage?.removeItem(STORAGE_KEY);
   } catch {
@@ -99,8 +103,58 @@ export async function skipTlsForClusterAndReload(ctx: ContextDto): Promise<void>
   }
 }
 
+async function reenableTlsForClusterAndReload(ctx: ContextDto): Promise<void> {
+  await setClusterTlsInsecure(ctx, false);
+  try {
+    (window.top ?? window).location.reload();
+  } catch {
+    window.location.reload();
+  }
+}
+
+/**
+ * Automatic per-cluster TLS fallback. When a request fails because the API
+ * server's certificate cannot be verified (self-signed, missing CA, etc.),
+ * persist the insecure opt-out for that context, invalidate the cached client
+ * (the Rust command does this) and tell the caller to retry once. No banner
+ * action is required; the user only sees a dismissible notice with an option
+ * to verify TLS again later.
+ */
+export async function autoSkipTlsForCluster(ctx: ContextDto, detail: string): Promise<boolean> {
+  if (!isTlsCertificateError(detail)) return false;
+
+  let pending = pendingAuto.get(ctx.key);
+  if (!pending) {
+    pending = (async () => {
+      const alreadyInsecure = isClusterTlsInsecure(ctx.key);
+      await setClusterTlsInsecure(ctx, true);
+
+      if (!alreadyInsecure && !autoNotified.has(ctx.key)) {
+        autoNotified.add(ctx.key);
+        const detailPrefix = ctx.server ? "Server " + ctx.server + " — " : "";
+        reportBridgeError(
+          "TLS verification skipped for this cluster (insecure)",
+          detailPrefix +
+            "The API server certificate could not be verified. KubeCanopy connected automatically " +
+            "with TLS verification disabled for this context and will remember that choice.",
+          {
+            label: "Verify TLS again",
+            run: () => reenableTlsForClusterAndReload(ctx),
+          },
+        );
+      }
+    })().finally(() => {
+      pendingAuto.delete(ctx.key);
+    });
+    pendingAuto.set(ctx.key, pending);
+  }
+
+  await pending;
+  return true;
+}
+
 export function tlsErrorAction(ctx: ContextDto, detail: string): BridgeErrorAction | undefined {
-  if (!isTlsCertificateError(detail)) return undefined;
+  if (!isTlsCertificateError(detail) || isClusterTlsInsecure(ctx.key)) return undefined;
   return {
     label: "Skip TLS verification & retry (insecure)",
     run: () => skipTlsForClusterAndReload(ctx),

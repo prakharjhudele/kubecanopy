@@ -118,7 +118,11 @@ describe("bridge handlers", () => {
         expect.objectContaining({
           apiVersion: "entity.k8slens.dev/v1alpha1",
           kind: "KubernetesCluster",
-          metadata: expect.objectContaining({ uid: id, name: "demo" }),
+          metadata: expect.objectContaining({
+            uid: id,
+            name: "demo",
+            labels: expect.objectContaining({ distro: "kind", file: "~/.kube/config" }),
+          }),
           spec: expect.objectContaining({ kubeconfigContext: "demo", kubeconfigPath: "/home/user/.kube/config" }),
           status: { phase: "disconnected" },
         }),
@@ -136,6 +140,26 @@ describe("bridge handlers", () => {
         }),
       ]),
     );
+  });
+
+  it("compacts home prefixes in kubeconfig file labels and leaves other paths alone", async () => {
+    await loadBridge();
+    const { compactHomePath } = await import("./handlers");
+
+    expect(compactHomePath("/home/user/.kube/config", "/home/user")).toBe("~/.kube/config");
+    expect(compactHomePath("/tmp/kube/config", "/home/user")).toBe("/tmp/kube/config");
+    expect(compactHomePath("C:\\Users\\admin\\.kube\\config", "C:\\Users\\admin")).toBe("~\\.kube\\config");
+    expect(compactHomePath("D:\\clusters\\prod.yaml", "C:\\Users\\admin")).toBe("D:\\clusters\\prod.yaml");
+  });
+
+  it("forwards renderer broadcasts (entity Settings navigation) to frame listeners", async () => {
+    const { ipc } = await loadBridge();
+    const navigations: unknown[] = [];
+    ipc.ipcRenderer.on("renderer:navigate", (_event: unknown, url: unknown) => navigations.push(url));
+
+    await ipc.ipcRenderer.invoke("ipc:broadcast-main", "renderer:navigate", "/entity/ctx-demo/settings");
+
+    expect(navigations).toEqual(["/entity/ctx-demo/settings"]);
   });
 
   it("relays core store changes to the other frames (Add to Hotbar in a cluster frame)", async () => {

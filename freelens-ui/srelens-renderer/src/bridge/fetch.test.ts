@@ -65,6 +65,7 @@ describe("forkFetch against the bridge backend", () => {
   beforeEach(() => {
     vi.resetModules();
     document.body.innerHTML = "";
+    localStorage.removeItem("srelens-freelens:tls-insecure");
     calls = [];
     handler = async (command, args) => {
       if (command === "invoke_capability" && args?.id === "k8s.listContexts") {
@@ -219,10 +220,12 @@ describe("forkFetch against the bridge backend", () => {
     expect(banner?.textContent).toContain("exec: executable aws not found");
   });
 
-  it("offers a skip-TLS retry action when certificate verification fails", async () => {
+  it("reports a certificate failure that persists after the automatic insecure retry", async () => {
+    let gets = 0;
     handler = async (command) => {
       if (command === "invoke_capability") return { contexts: [context] };
       if (command === "freelens_kube_get") {
+        gets += 1;
         throw new Error("ServiceError: client error (Connect): invalid peer certificate: BadSignature");
       }
       return null;
@@ -234,8 +237,15 @@ describe("forkFetch against the bridge backend", () => {
     const res = await forkFetch("https://" + id + ".renderer.freelens.app/api-kube/api/v1/nodes");
 
     expect(res.status).toBe(502);
-    const action = document.querySelector('[data-testid="bridge-error-action"]');
-    expect(action?.textContent).toContain("Skip TLS verification");
+    expect(gets).toBe(2);
+    expect(calls).toContainEqual({
+      command: "freelens_set_tls_insecure",
+      args: { context: "pinned-demo", insecure: true },
+    });
+    const banner = document.querySelector('[data-testid="bridge-error-banner"]');
+    expect(banner?.textContent).toContain("BadSignature");
+    expect(banner?.textContent).toContain("TLS verification skipped");
+    expect(document.querySelector('[data-testid="bridge-error-action"]')?.textContent).toContain("Verify TLS again");
   });
 
   it("reads pod logs once through freelens_pod_logs", async () => {
@@ -299,6 +309,40 @@ describe("forkFetch against the bridge backend", () => {
       type: "ADDED",
       object: { kind: "Pod", metadata: { name: "web-7d9c" } },
     });
+  });
+
+  it("automatically skips TLS verification and retries a certificate failure once", async () => {
+    const { resetTlsOverridesForTests, isClusterTlsInsecure } = await import("./tls-override");
+    resetTlsOverridesForTests();
+    let gets = 0;
+    handler = async (command, args) => {
+      if (command === "invoke_capability" && args?.id === "k8s.listContexts") return { contexts: [context] };
+      if (command === "freelens_set_tls_insecure") return null;
+      if (command === "freelens_kube_get") {
+        gets += 1;
+        if (gets === 1) throw new Error("ServiceError: invalid peer certificate: BadSignature");
+        return { status: 200, body: '{"kind":"NodeList","items":[]}' };
+      }
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+    const { clusterIdForContextKey } = await import("./cluster-id");
+    const id = clusterIdForContextKey(context.key);
+
+    const res = await forkFetch("https://" + id + ".renderer.freelens.app/api-kube/api/v1/nodes");
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ kind: "NodeList" });
+    expect(gets).toBe(2);
+    expect(calls).toContainEqual({
+      command: "freelens_set_tls_insecure",
+      args: { context: "pinned-demo", insecure: true },
+    });
+    expect(isClusterTlsInsecure(context.key)).toBe(true);
+    expect(document.querySelector('[data-testid="bridge-error-banner"]')?.textContent).toContain(
+      "TLS verification skipped",
+    );
+    resetTlsOverridesForTests();
   });
 
   it("routes deletes through the k8s.deleteResource capability", async () => {

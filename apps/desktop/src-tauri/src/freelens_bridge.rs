@@ -165,8 +165,17 @@ fn bridge_read_timeout() -> std::time::Duration {
 /// bridge error banner when the user accepts connecting despite a certificate
 /// verification error (the preference is persisted by the renderer).
 #[tauri::command]
-pub fn freelens_set_tls_insecure(context: String, insecure: bool) {
+pub async fn freelens_set_tls_insecure(
+    context: String,
+    insecure: bool,
+    cache: State<'_, Arc<ClientCache>>,
+) -> Result<(), String> {
     srelens_kube::connect::set_tls_insecure(&context, insecure);
+    // A cached client keeps the TLS settings it was built with. Drop this
+    // context's client/discovery so an automatic fallback (or re-enabling
+    // verification) takes effect on the very next request without a reload.
+    cache.invalidate(&context).await;
+    Ok(())
 }
 
 /// Reads one Kubernetes API path (list or single object) with the srelens

@@ -110,6 +110,29 @@ export function emitFromAnyFrame(channel: string, ...args: any[]): void {
   }
 }
 
+/**
+ * Broadcast a renderer message the way Electron main's broadcastMessage does:
+ * every frame receives it once, including the frame that sent it. From the
+ * root frame this is emitFromHost; from a cluster iframe it is relayed to the
+ * root frame without a local echo so the returned host-event broadcast is the
+ * single delivery.
+ */
+export function broadcastFromAnyFrame(channel: string, ...args: any[]): void {
+  if (typeof window === "undefined") {
+    dispatchHostMessage(channel, args);
+    return;
+  }
+  if (window.parent === window) {
+    emitFromHost(channel, ...args);
+    return;
+  }
+  try {
+    window.parent.postMessage({ [HOST_EVENT_KEY]: "host-relay", channel, args }, "*");
+  } catch {
+    dispatchHostMessage(channel, args);
+  }
+}
+
 let hostEventBridgeInstalled = false;
 
 /** Listens for host messages broadcast by the root frame (no-op in root). */

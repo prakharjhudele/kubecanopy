@@ -16,7 +16,7 @@
 import { invokeCapability } from "./backend";
 import { backendContext, contextForClusterId, type ContextDto } from "./contexts";
 import { reportBridgeError } from "./error-banner";
-import { tlsErrorAction } from "./tls-override";
+import { autoSkipTlsForCluster, tlsErrorAction } from "./tls-override";
 import { kubeMutationRequest } from "./mutations";
 import { proxyApiRequest } from "./proxy-api";
 import { errorText, jsonTextResponse, parseJsonText, statusFailure } from "./responses";
@@ -104,24 +104,36 @@ async function logsRequest(
   };
 
   if (!follow) {
+    const readOnce = () => invokeCommand<PodLogsAnswer>("freelens_pod_logs", logArgs);
+    let answer: PodLogsAnswer;
+
     try {
-      const answer = await invokeCommand<PodLogsAnswer>("freelens_pod_logs", logArgs);
-      if (answer.status !== 200) {
-        const detail = serverPrefix(ctx.server) + (answer.text || "pod logs request failed");
-        reportBridgeError(
-          "GET " + url.pathname + " failed (HTTP " + answer.status + ")",
-          detail,
-          tlsErrorAction(ctx, detail),
-        );
-        return statusFailure(answer.status, answer.text || "pod logs request failed");
-      }
-      return new Response(answer.text ?? "", {
-        status: 200,
-        headers: { "content-type": "text/plain; charset=utf-8" },
-      });
+      answer = await readOnce();
     } catch (error) {
-      return statusFailure(502, errorText(error));
+      if (await autoSkipTlsForCluster(ctx, serverPrefix(ctx.server) + errorText(error))) {
+        try {
+          answer = await readOnce();
+        } catch (retryError) {
+          return statusFailure(502, errorText(retryError));
+        }
+      } else {
+        return statusFailure(502, errorText(error));
+      }
     }
+
+    if (answer.status !== 200) {
+      const detail = serverPrefix(ctx.server) + (answer.text || "pod logs request failed");
+      reportBridgeError(
+        "GET " + url.pathname + " failed (HTTP " + answer.status + ")",
+        detail,
+        tlsErrorAction(ctx, detail),
+      );
+      return statusFailure(answer.status, answer.text || "pod logs request failed");
+    }
+    return new Response(answer.text ?? "", {
+      status: 200,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
   }
 
   const encoder = new TextEncoder();
@@ -199,7 +211,11 @@ function watchRequest(ctx: ContextDto, apiPath: string, init?: BridgeFetchInit):
         finished = true;
         close();
         const detail = serverPrefix(ctx.server) + message;
-        reportBridgeError("WATCH " + apiPath + " failed", detail, tlsErrorAction(ctx, detail));
+        void autoSkipTlsForCluster(ctx, detail)
+          .then((applied) => {
+            if (!applied) reportBridgeError("WATCH " + apiPath + " failed", detail, tlsErrorAction(ctx, detail));
+          })
+          .catch(() => reportBridgeError("WATCH " + apiPath + " failed", detail, tlsErrorAction(ctx, detail)));
         try {
           controller.error(new Error(message));
         } catch {
@@ -330,11 +346,12 @@ async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetch
     return watchRequest(ctx, target.apiPath, init);
   }
 
-  try {
-    const result = await invokeCommand<{ status: number; body: unknown }>("freelens_kube_get", {
+  const getOnce = () =>
+    invokeCommand<{ status: number; body: unknown }>("freelens_kube_get", {
       context: backendContext(ctx),
       path: target.apiPath,
     });
+  const respond = (result: { status: number; body: unknown }) => {
     if (result.status >= 400) {
       const detail = serverPrefix(ctx.server) + kubeFailureDetail(result.body, "HTTP " + result.status);
       reportBridgeError(
@@ -344,8 +361,21 @@ async function kubeRequest(target: KubeProxyTarget, url: URL, init?: BridgeFetch
       );
     }
     return jsonTextResponse(result.status, jsonBodyText(result.body));
+  };
+
+  try {
+    return respond(await getOnce());
   } catch (error) {
     const detail = serverPrefix(ctx.server) + errorText(error);
+    if (await autoSkipTlsForCluster(ctx, detail)) {
+      try {
+        return respond(await getOnce());
+      } catch (retryError) {
+        const retryDetail = serverPrefix(ctx.server) + errorText(retryError);
+        reportBridgeError(method + " " + kubePathname + " failed", retryDetail, tlsErrorAction(ctx, retryDetail));
+        return statusFailure(502, errorText(retryError));
+      }
+    }
     reportBridgeError(method + " " + kubePathname + " failed", detail, tlsErrorAction(ctx, detail));
     return statusFailure(502, errorText(error));
   }

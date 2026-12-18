@@ -67,6 +67,10 @@ its `initial-cluster-state-sync` reads the state already persisted in
 - **Catalog**: `catalog:init` publishes `catalog:items` with one
   `KubernetesCluster` entity per kubeconfig context plus Freelens's DI-registered
   General entities (Welcome Page, Catalog, Terminal, Extensions, Preferences).
+  Each cluster carries `labels.distro` and `labels.file` (the source kubeconfig
+  path with the home directory abbreviated to `~`, as Freelens's kubeconfig
+  catalog source does), so the catalog's Labels column shows where the cluster
+  came from.
   Those app entities are what the catalog's General category lists and what the
   hotbar's default pinned Welcome Page / Catalog icons run; without them the
   icons render disabled and clicks do nothing.
@@ -93,6 +97,12 @@ its `initial-cluster-state-sync` reads the state already persisted in
   binary needed); repository preference channels list/remove local Helm
   repositories through bridge commands and add repositories through the
   `k8s.helmRepoAdd` capability.
+- **Renderer broadcast**: `ipc:broadcast-main` mirrors Electron main's
+  `broadcastMessage`: the message is delivered once to every frame (the root
+  dispatches locally and posts to child frames; a cluster iframe relays to the
+  root without a local echo). This is what makes the catalog / cluster context
+  menu's `renderer:navigate` actions work — **Settings** opens
+  `/entity/<clusterId>/settings` and **Disconnect** returns to `/catalog`.
 - **App basics**: `app-paths`, `user-directory-paths`, theme channels
   (`initial-imported-themes`, `initial-system-theme-type`), extension loader
   state (no extensions installed yet), window actions (no-ops), and benign
@@ -131,11 +141,15 @@ dismissible banner in the affected page and logs it to
 `globalThis.__KUBECANOPY_BRIDGE_ERRORS__`, so a failed list or watch is not
 mistaken for an empty cluster. As kubectl does, cluster connections bypass an
 `HTTPS_PROXY` from the environment for loopback and `NO_PROXY` destinations;
-an explicit kubeconfig `proxy-url` is still honored. When the error is a TLS
-certificate verification failure (for example `BadSignature` or
-`UnknownIssuer`), the banner offers an explicit, per-cluster "Skip TLS
-verification & retry (insecure)" action; the preference is stored in
-`localStorage` and applied in Rust for that context only.
+an explicit kubeconfig `proxy-url` is still honored. When a request fails
+with a TLS certificate verification failure (for example `BadSignature`,
+`UnknownIssuer` or an expired certificate), the bridge automatically skips TLS
+verification for that cluster context: the per-context choice is stored in
+`localStorage`, pushed to Rust (whose `freelens_set_tls_insecure` invalidates
+that context's cached client), and the failed discovery/list/log request is
+retried once without a button click. A dismissible notice explains that TLS
+verification is off for the cluster and offers **Verify TLS again**; clusters
+whose certificates verify keep normal TLS checking.
 
 | Tauri command | Purpose | Renderer mapping |
 | --- | --- | --- |
@@ -305,7 +319,15 @@ end-to-end to Rust commands/capabilities for real clusters:
 16. **Hotbar and catalog shortcuts**: the default Welcome Page and Catalog
     hotbar icons run the real General entities; adding/removing a cluster from
     the catalog pin or the cluster-sidebar menu updates the root hotbar from
-    either frame, and pinned icons navigate back to their entity.
+    either frame, and pinned icons navigate back to their entity. Catalog rows
+    show `labels.file` (kubeconfig path with `~` home); the row's three-dot
+    **Settings** item opens the entity settings page, and **Disconnect** returns
+    to the catalog.
+17. **Automatic TLS fallback**: certificate-verification failures on a cluster
+    context automatically switch that context to insecure TLS, invalidate the
+    cached Rust client, retry once, and persist the choice; a notice in the
+    error banner says TLS verification was skipped and offers **Verify TLS
+    again**. No manual click is needed to connect.
 
 Because the read bridge is generic over Kubernetes API paths, every read-only
 Freelens list/detail/YAML screen using `KubeApi`/`KubeJsonApi` works the same

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { clearBridgeErrors, currentBridgeErrors } from "./error-banner";
 import {
   applyClusterTlsOverrides,
+  autoSkipTlsForCluster,
   isClusterTlsInsecure,
   isTlsCertificateError,
   resetTlsOverridesForTests,
@@ -41,6 +43,7 @@ describe("per-cluster TLS verification override", () => {
 
   beforeEach(() => {
     resetTlsOverridesForTests();
+    clearBridgeErrors();
     calls = installMock();
   });
 
@@ -94,5 +97,37 @@ describe("per-cluster TLS verification override", () => {
     const action = tlsErrorAction(context, "invalid peer certificate: BadSignature");
     expect(action?.label).toContain("Skip TLS verification");
     expect(tlsErrorAction(context, "pods is forbidden")).toBeUndefined();
+  });
+
+  it("automatically enables the per-cluster override once on certificate errors", async () => {
+    const results = await Promise.all([
+      autoSkipTlsForCluster(context, "ServiceError: invalid peer certificate: BadSignature"),
+      autoSkipTlsForCluster(context, "invalid peer certificate: UnknownIssuer"),
+    ]);
+
+    expect(results).toEqual([true, true]);
+    expect(isClusterTlsInsecure(context.key)).toBe(true);
+    expect(calls.filter((call) => call.command === "freelens_set_tls_insecure")).toEqual([
+      {
+        command: "freelens_set_tls_insecure",
+        args: { context: "srelens-context:/home/user/.kube/config#prod", insecure: true },
+      },
+    ]);
+    expect(currentBridgeErrors()).toEqual([
+      expect.objectContaining({
+        title: expect.stringContaining("TLS verification skipped"),
+        action: expect.objectContaining({ label: "Verify TLS again" }),
+      }),
+    ]);
+    // Once insecure, the old banner action is no longer offered.
+    expect(tlsErrorAction(context, "invalid peer certificate: BadSignature")).toBeUndefined();
+  });
+
+  it("leaves non-certificate errors alone", async () => {
+    await expect(autoSkipTlsForCluster(context, "connect error: Connection refused")).resolves.toBe(false);
+
+    expect(isClusterTlsInsecure(context.key)).toBe(false);
+    expect(calls.some((call) => call.command === "freelens_set_tls_insecure")).toBe(false);
+    expect(currentBridgeErrors()).toEqual([]);
   });
 });

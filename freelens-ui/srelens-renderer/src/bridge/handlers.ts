@@ -16,8 +16,15 @@ import {
 } from "./contexts";
 import { reportBridgeError } from "./error-banner";
 import { registerHelmBridgeHandlers } from "./helm-ipc";
-import { tlsErrorAction } from "./tls-override";
-import { emitFromAnyFrame, emitFromHost, handleMessage, handleMessagePrefix, handleRequest } from "./ipc";
+import { autoSkipTlsForCluster, tlsErrorAction } from "./tls-override";
+import {
+  broadcastFromAnyFrame,
+  emitFromAnyFrame,
+  emitFromHost,
+  handleMessage,
+  handleMessagePrefix,
+  handleRequest,
+} from "./ipc";
 import { syncEntriesFromModel } from "./kubeconfig-sync";
 import { invokeCommand, listenEvent } from "./transport";
 
@@ -277,7 +284,7 @@ async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState
   let discoveryError: unknown;
 
   if (!kinds) {
-    try {
+    const discover = async (): Promise<ApiKind[]> => {
       const out = await invokeCapability<{ kinds: ApiKind[] }>("k8s.listApiKinds", {
         context: backendContext(ctx),
       });
@@ -285,13 +292,31 @@ async function buildConnectedClusterState(ctx: ContextDto): Promise<ClusterState
       if (discovered.length === 0) {
         throw new Error("API discovery returned no resource kinds");
       }
-      kinds = discovered;
+      return discovered;
+    };
+
+    try {
+      kinds = await discover();
+    } catch (error) {
+      // Certificate checks fail before the cluster answers: retry once with
+      // TLS verification skipped for this context (remembered in localStorage)
+      // instead of making the user click the banner button first.
+      if (await autoSkipTlsForCluster(ctx, bridgeErrorMessage(error))) {
+        try {
+          kinds = await discover();
+        } catch (retryError) {
+          discoveryError = retryError;
+        }
+      } else {
+        discoveryError = error;
+      }
+    }
+
+    if (kinds) {
       discoveryByCluster.set(clusterId, {
         kinds,
         expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS,
       });
-    } catch (error) {
-      discoveryError = error;
     }
   }
 
@@ -440,9 +465,37 @@ function cloneCatalogItem<T>(item: T): T {
   return JSON.parse(JSON.stringify(item)) as T;
 }
 
-function catalogItemFor(ctx: ContextDto): Record<string, unknown> {
+let homeDirectoryPromise: Promise<string | undefined> | undefined;
+
+function homeDirectory(): Promise<string | undefined> {
+  homeDirectoryPromise ??= invokeCommand<{ home?: unknown }>("freelens_user_directories", {})
+    .then((directories) => (typeof directories?.home === "string" && directories.home ? directories.home : undefined))
+    .catch(() => undefined);
+  return homeDirectoryPromise;
+}
+
+/** Compress the user's home prefix to ~ like Freelens's labels.file does. */
+export function compactHomePath(filePath: string, home: string | undefined): string {
+  if (!home) return filePath;
+  const prefix = home.replace(/[\\/]+$/, "");
+  if (!prefix) return filePath;
+  if (filePath === prefix) return "~";
+  if (filePath.toLowerCase().startsWith((prefix + "\\").toLowerCase())) {
+    return "~" + filePath.slice(prefix.length);
+  }
+  if (filePath.startsWith(prefix + "/")) return "~" + filePath.slice(prefix.length);
+  return filePath;
+}
+
+function catalogItemFor(ctx: ContextDto, home?: string): Record<string, unknown> {
   const id = clusterIdOf(ctx);
   const disconnected = isClusterDisconnected(id);
+  const labels: Record<string, string> = {};
+
+  if (ctx.distribution) labels.distro = ctx.distribution;
+  // Freelens's kubeconfig catalog source labels each entity with the
+  // kubeconfig file it came from (~-abbreviated), shown in the Labels column.
+  if (ctx.sourceFile) labels.file = compactHomePath(ctx.sourceFile, home);
 
   return {
     apiVersion: "entity.k8slens.dev/v1alpha1",
@@ -451,7 +504,7 @@ function catalogItemFor(ctx: ContextDto): Record<string, unknown> {
       uid: id,
       name: ctx.name,
       source: "local",
-      labels: ctx.distribution ? { distro: ctx.distribution } : {},
+      labels,
       distro: ctx.distribution,
     },
     spec: {
@@ -467,10 +520,10 @@ function catalogItemFor(ctx: ContextDto): Record<string, unknown> {
 
 async function publishCatalogItems(refresh = true): Promise<void> {
   try {
-    const contexts = await listContexts(refresh);
+    const [contexts, home] = await Promise.all([listContexts(refresh), homeDirectory()]);
     const items = [
       ...generalCatalogItems.map((item) => cloneCatalogItem(item)),
-      ...contexts.map(catalogItemFor),
+      ...contexts.map((ctx) => catalogItemFor(ctx, home)),
     ];
     emitFromHost("catalog:items", items);
   } catch (error) {
@@ -760,6 +813,16 @@ export function registerBridgeHandlers(options: RegisterBridgeHandlersOptions = 
     void invokeCommand("freelens_open_app_menu", {}).catch((error) => {
       console.warn("[bridge] could not open the application menu", error);
     });
+  });
+
+  /* --- renderer broadcast (Freelens ipcMainHandle(broadcast-main)) --- */
+
+  // broadcastMessage(channel, ...args) invokes this. Main normally forwards it
+  // to every WebContents; Context-menu "Settings" and "Disconnect" rely on it
+  // for renderer:navigate.
+  handleRequest("ipc:broadcast-main", async (channel: unknown, ...args: unknown[]) => {
+    if (typeof channel !== "string" || !channel) return;
+    broadcastFromAnyFrame(channel, ...args);
   });
 
   /* --- frame communication admin channel (messaging-for-renderer) --- */
