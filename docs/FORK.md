@@ -42,6 +42,7 @@ the layer underneath it, which in Freelens is Electron's main process plus
 | `clusterId` from kubeconfig-derived cluster store | Deterministic hostname-safe id derived from srelens's context key: `ctx` + 16 hex chars (`src/bridge/cluster-id.ts`) |
 | WebSocket shell terminal (`TerminalApi` → `/api?shellToken=…`) | `src/bridge/terminal.ts`: `BridgeTerminalApi` runs `start_pod_exec`/`start_terminal` sessions and feeds their Channel frames into Freelens's `TerminalApi` event protocol |
 | `freelens-proxy` certificate, custom proxy origins | DI overrides in `src/bridge/register.ts` (`hostedClusterId`, `apiBaseServerAddress`, `clusterApiAddress`, `fetchImplementationInjectionToken`, `createTerminalApiInjectable`, `createStandaloneTerminalApiInjectable`) |
+| Browser save dialog (`openSaveFileDialogInjectable`) | `src/bridge/save-file.ts`: native Save dialog + write through `save_text_file` (text) or `save_bytes_file` (binary); Tauri ignores the renderer's blob `<a download>` |
 
 ### Main-process shim handlers
 
@@ -262,7 +263,10 @@ end-to-end to Rust commands/capabilities for real clusters:
    drawer (labels, status, node, IPs, conditions, containers, events, …); YAML
    and logs views use the same bridged KubeApi.
 6. **Pod logs**: non-follow reads through `freelens_pod_logs`, follow streams
-   through `freelens_kube_logs`.
+   through `freelens_kube_logs`; the log dock's **Download → Visible logs / All
+   logs** use the native Save dialog and Rust write (`save_text_file`) via an
+   override of Freelens's `openSaveFileDialogInjectable` (the default blob
+   `<a download>` is ignored in a Tauri WebView).
 7. **Mutations**: deleting a pod, scaling a deployment, restarting a
    deployment/statefulset/daemonset, cordoning a node, evicting a pod, and
    saving edited YAML all call the matching srelens capability (see the table

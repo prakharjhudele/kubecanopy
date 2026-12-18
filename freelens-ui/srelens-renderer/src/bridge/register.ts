@@ -10,9 +10,11 @@ import { clusterApiAddressInjectionToken } from "@freelens-core/common/k8s-api/c
 import createStandaloneTerminalApiInjectable from "@freelens-core/renderer/api/create-standalone-terminal-api.injectable";
 import createTerminalApiInjectable from "@freelens-core/renderer/api/create-terminal-api.injectable";
 import hostedClusterIdInjectable from "@freelens-core/renderer/cluster-frame-context/hosted-cluster-id.injectable";
+import openSaveFileDialogInjectable from "@freelens-core/renderer/utils/save-file.injectable";
 import { currentFrameClusterId } from "./cluster-id";
 import { forkFetch } from "./fetch";
 import { type GeneralCatalogItem, registerBridgeHandlers } from "./handlers";
+import { saveFileWithNativeDialog } from "./save-file";
 import { createClusterTerminalApiFactory, createStandaloneTerminalApiFactory } from "./terminal";
 
 import type { DiContainer } from "@ogre-tools/injectable";
@@ -56,6 +58,11 @@ export function registerInjectables(di: DiContainer): void {
 
   // Every cluster request goes through the srelens backend instead of freelens-proxy.
   di.override(fetchImplementationInjectionToken, () => forkFetch);
+
+  // Freelens's default save dialog clicks a blob <a download>, which a Tauri
+  // WebView ignores. Log downloads (Visible logs / All logs) use the native
+  // save dialog and a Rust write through save_text_file/save_bytes_file.
+  di.override(openSaveFileDialogInjectable, () => saveFileWithNativeDialog);
 
   // Terminals run as srelens backend sessions (start_pod_exec / start_terminal)
   // instead of WebSockets to freelens-proxy.
