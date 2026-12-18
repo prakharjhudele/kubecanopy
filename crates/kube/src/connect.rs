@@ -164,7 +164,8 @@ pub fn kubeconfig_files_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Recursively discovers and validates all valid kubeconfig YAML files within
-/// `dir` up to a maximum depth of 5, skipping dotfiles and hidden directories.
+/// `dir` up to a maximum depth of 5, skipping hidden/cache directories and the
+/// file names Freelens's folder sync ignores.
 pub fn discover_kubeconfig_files_in(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     collect_kubeconfigs_recursive(dir, 0, &mut files);
@@ -184,25 +185,91 @@ fn collect_kubeconfigs_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        // Skip dotfiles, hidden directories, and known non-config cache folders
-        if name.starts_with('.')
-            || name.eq_ignore_ascii_case("cache")
-            || name.eq_ignore_ascii_case("http-cache")
-            || name.eq_ignore_ascii_case("schema")
-            || name.eq_ignore_ascii_case("tmp")
-            || name.eq_ignore_ascii_case("temp")
-        {
-            continue;
-        }
         if path.is_dir() {
+            // Freelens watches a synced folder one level deep; we also walk
+            // subfolders, so skip hidden directories and known tool caches.
+            if name.starts_with('.')
+                || name.eq_ignore_ascii_case("cache")
+                || name.eq_ignore_ascii_case("http-cache")
+                || name.eq_ignore_ascii_case("schema")
+                || name.eq_ignore_ascii_case("tmp")
+                || name.eq_ignore_ascii_case("temp")
+            {
+                continue;
+            }
             collect_kubeconfigs_recursive(&path, depth + 1, out);
-        } else if path.is_file() && is_valid_kubeconfig_file(&path) {
+        } else if path.is_file()
+            && !is_ignored_kubeconfig_file_name(name)
+            && is_valid_kubeconfig_file(&path)
+        {
             // Freelens's kubeconfig folder sync keys on content, not filename
-            // extension (files such as my-cluster.kfg work). Match that: a
-            // non-hidden file is accepted whenever it parses as a kubeconfig.
+            // extension (files such as my-cluster.kfg work) or encoding (a
+            // PowerShell-written UTF-16 config works too). Match that: any
+            // file not on Freelens's ignore list is accepted when it parses as
+            // a kubeconfig.
             out.push(path);
         }
     }
+}
+
+/// File names Freelens's folder sync ignores outright. Mirrors
+/// `ignoredFileNames` and `ignoredFileNamePatterns` in Freelens's
+/// kubeconfig-sync source: OS metadata, editor swap/backup files and the
+/// kubectx/kubens caches. Other dotfiles are still validated by content.
+fn is_ignored_kubeconfig_file_name(name: &str) -> bool {
+    matches!(
+        name,
+        ".DS_Store" | "Thumbs.db" | "cache" | "desktop.ini" | "kubectx" | "kubens"
+    ) || name.starts_with("._")
+        || name.starts_with(".#")
+        || name.starts_with('~')
+        || name.ends_with(".bak")
+        || name.ends_with(".lock")
+        || name.ends_with(".swn")
+        || name.ends_with(".swo")
+        || name.ends_with(".swp")
+        || name.ends_with('#')
+        || name.ends_with('~')
+}
+
+/// Decode kubeconfig bytes the way Freelens does (`getKubeconfigEncoding`) and
+/// kube-rs's `Kubeconfig::read_from` does: a UTF-16 LE/BE byte order mark
+/// selects UTF-16, a UTF-8 BOM is stripped, otherwise the bytes must be UTF-8.
+///
+/// Windows PowerShell 5.1 writes `>` redirection output as UTF-16 LE with a
+/// BOM, so `kubectl config view --raw > team.kfg` yields a valid kubeconfig
+/// Freelens picks up. A plain `read_to_string` rejects it, which made folder
+/// discovery an encoding whitelist after the extension whitelist was removed.
+pub fn decode_kubeconfig_bytes(bytes: &[u8]) -> Result<String, String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return decode_utf16(rest, u16::from_le_bytes, "UTF-16 LE");
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return decode_utf16(rest, u16::from_be_bytes, "UTF-16 BE");
+    }
+    let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+
+    String::from_utf8(rest.to_vec()).map_err(|error| format!("invalid UTF-8: {error}"))
+}
+
+fn decode_utf16(bytes: &[u8], to_unit: fn([u8; 2]) -> u16, label: &str) -> Result<String, String> {
+    if bytes.len() % 2 != 0 {
+        return Err(format!("invalid {label}: odd byte length"));
+    }
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| to_unit([pair[0], pair[1]]))
+        .collect();
+
+    String::from_utf16(&units).map_err(|error| format!("invalid {label}: {error}"))
+}
+
+/// Read a kubeconfig file as text using the BOM-aware encoding rules above,
+/// for callers that inspect or rewrite kubeconfig YAML themselves.
+pub fn read_kubeconfig_text(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+
+    decode_kubeconfig_bytes(&bytes)
 }
 
 pub fn is_valid_kubeconfig_file(path: &Path) -> bool {
@@ -212,7 +279,7 @@ pub fn is_valid_kubeconfig_file(path: &Path) -> bool {
     if meta.len() == 0 || meta.len() > 2 * 1024 * 1024 {
         return false;
     }
-    let Ok(content) = std::fs::read_to_string(path) else {
+    let Ok(content) = read_kubeconfig_text(path) else {
         return false;
     };
     if !content.contains("clusters") && !content.contains("contexts") {
@@ -1865,6 +1932,114 @@ mod tests {
         assert!(is_valid_kubeconfig_file(&kfg_file));
         assert!(!is_valid_kubeconfig_file(&invalid_file));
         assert!(!is_valid_kubeconfig_file(&other_yaml));
+    }
+
+    fn utf16_kubeconfig(text: &str, little_endian: bool) -> Vec<u8> {
+        let mut bytes = if little_endian {
+            vec![0xFF, 0xFE]
+        } else {
+            vec![0xFE, 0xFF]
+        };
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&if little_endian {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        bytes
+    }
+
+    #[test]
+    fn discover_kubeconfig_files_in_accepts_utf16_boms_and_freelens_ignores() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let valid_yaml = "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: {server: 'https://127.0.0.1:6443'}\ncontexts:\n- name: ctx\n  context: {cluster: c, user: u}\nusers:\n- name: u\n  user: {token: t}\n";
+
+        // Windows PowerShell 5.1 writes redirection output as UTF-16 LE with a
+        // BOM; Freelens decodes UTF-16 LE/BE by BOM and so must discovery.
+        let le_kfg = root.join("powershell.kfg");
+        std::fs::write(&le_kfg, utf16_kubeconfig(valid_yaml, true)).unwrap();
+        let be_config = root.join("big-endian.config");
+        std::fs::write(&be_config, utf16_kubeconfig(valid_yaml, false)).unwrap();
+
+        // Freelens only ignores named metadata/backup patterns, not every
+        // dotfile: a hidden kubeconfig is still synced.
+        let dot_file = root.join(".team.kfg");
+        std::fs::write(&dot_file, valid_yaml).unwrap();
+        for ignored in [
+            "Thumbs.db",
+            "kubectx",
+            "team.kfg.bak",
+            "team.kfg~",
+            ".team.kfg.swp",
+            ".DS_Store",
+        ] {
+            std::fs::write(root.join(ignored), valid_yaml).unwrap();
+        }
+
+        // Malformed UTF-16 (odd length / unpaired surrogate) must be rejected,
+        // never panic.
+        let odd = root.join("odd.config");
+        std::fs::write(&odd, [0xFF, 0xFE, 0x41]).unwrap();
+        let unpaired = root.join("unpaired.kfg");
+        std::fs::write(&unpaired, [0xFF, 0xFE, 0x00, 0xD8]).unwrap();
+        assert!(!is_valid_kubeconfig_file(&odd));
+        assert!(!is_valid_kubeconfig_file(&unpaired));
+
+        let discovered = discover_kubeconfig_files_in(root);
+        let mut expected = vec![dot_file, le_kfg, be_config];
+        expected.sort();
+        assert_eq!(discovered, expected);
+        assert!(discovered.iter().all(|path| is_valid_kubeconfig_file(path)));
+
+        // kube-rs's own reader must agree on these files (the capability uses
+        // Kubeconfig::read_from, which resolves relative file references).
+        for path in &discovered {
+            let config = Kubeconfig::read_from(path).expect("kube-rs reads UTF-16 BOM kubeconfigs");
+            assert_eq!(config.contexts.len(), 1, "{}", path.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn utf16_kubeconfigs_discovered_in_a_folder_are_listed_as_contexts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let yaml_for = |name: &str| {
+            format!(
+                "apiVersion: v1\nkind: Config\nclusters:\n- name: {name}\n  cluster: {{server: 'https://{name}.example'}}\ncontexts:\n- name: {name}\n  context: {{cluster: {name}, user: {name}}}\nusers:\n- name: {name}\n  user: {{token: t}}\n"
+            )
+        };
+        let kfg = root.join("powershell.kfg");
+        std::fs::write(&kfg, utf16_kubeconfig(&yaml_for("powershell-kfg"), true)).unwrap();
+        let config = root.join("big-endian.config");
+        std::fs::write(
+            &config,
+            utf16_kubeconfig(&yaml_for("big-endian-config"), false),
+        )
+        .unwrap();
+
+        let discovered = discover_kubeconfig_files_in(root);
+        assert_eq!(discovered.len(), 2);
+
+        let mut reg = Registry::new();
+        reg.register(crate::contexts::list_contexts_capability(
+            ClientCache::new(discovered[0].clone()),
+            discovered.clone(),
+            None,
+        ));
+        let out = reg
+            .invoke("k8s.listContexts", json!({ "paths": discovered }))
+            .await
+            .unwrap();
+        let mut names: Vec<&str> = out["contexts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|context| context["name"].as_str().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["big-endian-config", "powershell-kfg"]);
     }
 
     #[test]

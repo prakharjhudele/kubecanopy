@@ -57,9 +57,12 @@ function installMock() {
       if (command === "freelens_user_directories") return { home: "/home/user", kube: "/home/user/.kube" };
       if (command === "freelens_pick_paths") return ["/tmp/kube"];
       if (command === "freelens_expand_kubeconfig_paths") {
-        return ((args?.paths as string[] | undefined) ?? []).flatMap((path) =>
-          path === "/tmp/kube" ? ["/tmp/kube/config"] : [],
-        );
+        return ((args?.paths as string[] | undefined) ?? []).flatMap((path) => {
+          if (path === "/tmp/kube") return ["/tmp/kube/config"];
+          if (path === "/home/user/.kube") return ["/home/user/.kube/winps.kfg"];
+
+          return [];
+        });
       }
       if (command === "save_pasted_kubeconfig") return "/home/user/.config/KubeCanopy/kubeconfigs/pasted-1.yaml";
       return null;
@@ -346,6 +349,60 @@ describe("bridge handlers", () => {
       ).toBe(true),
     );
     expect(catalogItems.flat().some((item: any) => item.metadata?.name === "synced")).toBe(true);
+  });
+
+  it("syncs the default ~/.kube folder unless an explicit empty sync list is stored", async () => {
+    const calls = installMock();
+    const { ipc } = await loadBridge();
+
+    ipc.ipcRenderer.send("catalog:init");
+
+    // No stored syncKubeconfigEntries preference: Freelens's production
+    // default is the whole ~/.kube folder, resolved from the host.
+    await vi.waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.command === "freelens_expand_kubeconfig_paths" &&
+            JSON.stringify(call.args?.paths) === JSON.stringify(["/home/user/.kube"]),
+        ),
+      ).toBe(true),
+    );
+    await vi.waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.command === "invoke_capability" &&
+            call.id === "k8s.listContexts" &&
+            call.args?.input?.paths?.includes("/home/user/.kube/winps.kfg"),
+        ),
+      ).toBe(true),
+    );
+
+    // Removing every entry in Preferences stores [], which means sync nothing
+    // (not "fall back to the default").
+    const before = calls.length;
+
+    ipc.ipcRenderer.send("store-sync-main:core:lens-user-store", {
+      preferences: { syncKubeconfigEntries: [] },
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        calls.slice(before).some(
+          (call) =>
+            call.command === "freelens_expand_kubeconfig_paths" &&
+            JSON.stringify(call.args?.paths) === JSON.stringify([]),
+        ),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => {
+      const lastList = calls
+        .filter((call) => call.command === "invoke_capability" && call.id === "k8s.listContexts")
+        .at(-1);
+
+      expect(lastList?.args?.input?.paths ?? []).not.toContain("/home/user/.kube/winps.kfg");
+    });
   });
 
   it("forwards window actions and the hamburger app menu to the host", async () => {

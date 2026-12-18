@@ -303,8 +303,11 @@ pub fn delete_context_capability(cache: Arc<ClientCache>) -> Capability {
                     if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
                         continue;
                     }
-                    let content = match tokio::fs::read_to_string(&path).await {
-                        Ok(c) => c,
+                    let content = match tokio::fs::read(&path).await {
+                        Ok(bytes) => match crate::connect::decode_kubeconfig_bytes(&bytes) {
+                            Ok(content) => content,
+                            Err(_) => continue,
+                        },
                         Err(_) => continue,
                     };
 
@@ -1111,5 +1114,52 @@ users:
                 "- name: user-b\n  user:\n    token: \"yes\"\n",
             )
         );
+    }
+
+    #[tokio::test]
+    async fn deletes_a_context_from_a_utf16_kubeconfig_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("powershell.config");
+        let yaml = concat!(
+            "clusters:\n",
+            "- name: a\n  cluster: { server: https://a }\n",
+            "- name: b\n  cluster: { server: https://b }\n",
+            "contexts:\n",
+            "- name: ctx-a\n  context: { cluster: a, user: user-a }\n",
+            "- name: ctx-b\n  context: { cluster: b, user: user-b }\n",
+            "users:\n",
+            "- name: user-a\n  user: {}\n",
+            "- name: user-b\n  user: {}\n",
+        );
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in yaml.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        tokio::fs::write(&path, bytes).await.unwrap();
+
+        let cache = ClientCache::new(path.clone());
+        let mut reg = Registry::new();
+        reg.register(delete_context_capability(cache.clone()));
+        reg.register(list_contexts_capability(cache, vec![path.clone()], None));
+
+        let out = reg
+            .invoke("k8s.deleteContext", json!({ "context": "ctx-a" }))
+            .await
+            .unwrap();
+        assert_eq!(out["success"], true);
+        let listed = reg
+            .invoke(
+                "k8s.listContexts",
+                json!({ "paths": [path.to_string_lossy()] }),
+            )
+            .await
+            .unwrap();
+        let names: Vec<&str> = listed["contexts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|context| context["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["ctx-b"]);
     }
 }

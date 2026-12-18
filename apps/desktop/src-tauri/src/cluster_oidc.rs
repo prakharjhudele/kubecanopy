@@ -22,7 +22,7 @@ use srelens_server::oidc_provider::OidcTokenProvider;
 pub fn read_kubeconfig_yamls(paths: &[std::path::PathBuf]) -> Vec<String> {
     paths
         .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|p| srelens_kube::connect::read_kubeconfig_text(p).ok())
         .collect()
 }
 

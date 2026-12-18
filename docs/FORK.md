@@ -311,12 +311,19 @@ end-to-end to Rust commands/capabilities for real clusters:
     picker (`freelens_pick_paths`); selected entries persist in the
     `lens-user-store` preference and are expanded by
     `freelens_expand_kubeconfig_paths` into the additional `paths` passed to
-    `k8s.listContexts`. Folder discovery validates each non-hidden file's
-    content rather than its extension, so valid kubeconfigs with custom names
-    such as `*.kfg` are picked up just like `config` / `*.yaml` (Freelens also
-    keys folder sync on content). The host watcher scans synced folders and
-    direct synced files and emits `kubeconfig-changed` when files appear,
-    refresh, or disappear.
+    `k8s.listContexts`. Folder discovery validates each file's content rather
+    than its extension, so valid kubeconfigs with custom names such as
+    `*.kfg` / `*.config` are picked up just like `config` / `*.yaml`
+    (Freelens also keys folder sync on content). Files are decoded like
+    Freelens's kubeconfig reader: UTF-8, UTF-8 with BOM, and UTF-16 LE/BE with
+    BOM (Windows PowerShell 5.1 `>` redirection writes UTF-16 LE), with
+    Freelens's ignore list for metadata/editor/backup files. The host watcher
+    scans synced folders and direct synced files and emits
+    `kubeconfig-changed` when files appear, refresh, or disappear. With no
+    stored sync preference the whole `~/.kube` folder is synced (Freelens's
+    production default), so a kubeconfig added there while the app runs is
+    discovered by the watcher and appears without a restart; an explicitly
+    emptied sync list syncs nothing.
 15. **Window actions and the hamburger menu**: minimize/maximize/close requests
     (including double-clicking the Freelens top bar) go to the host through
     `freelens_window_action`; the hamburger opens a native Tauri popup menu

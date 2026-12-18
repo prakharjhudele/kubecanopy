@@ -7,17 +7,24 @@ import { invokeCommand } from "./transport";
 
 const USER_STORE_KEY = "srelens-freelens:store:lens-user-store";
 
-let entries: string[] | null = null;
+// Freelens's production default is to sync the whole `~/.kube` folder (not
+// just `~/.kube/config`), so kubeconfigs dropped there are picked up live. A
+// stored array replaces the default, including an empty array ("sync
+// nothing"); only an absent preference uses the default folder.
+type SyncSelection =
+  | { kind: "default" }
+  | {
+      kind: "explicit";
+      paths: string[];
+    };
+
+let selection: SyncSelection | null = null;
 let cachedEntriesKey = "";
 let cachedFiles: string[] = [];
+let defaultPathsPromise: Promise<string[]> | undefined;
 
-function extractEntries(model: unknown): string[] {
-  const preferences = (model as { preferences?: unknown } | null | undefined)?.preferences as
-    | { syncKubeconfigEntries?: unknown }
-    | undefined;
-  const raw = preferences?.syncKubeconfigEntries;
-
-  if (!Array.isArray(raw)) return [];
+function extractPaths(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
 
   const seen = new Set<string>();
 
@@ -32,29 +39,47 @@ function extractEntries(model: unknown): string[] {
   return [...seen];
 }
 
-function readStoredEntries(): string[] {
+function extractSelection(model: unknown): SyncSelection {
+  const preferences = (model as { preferences?: unknown } | null | undefined)?.preferences as
+    | { syncKubeconfigEntries?: unknown }
+    | undefined;
+  const paths = extractPaths(preferences?.syncKubeconfigEntries);
+
+  return paths ? { kind: "explicit", paths } : { kind: "default" };
+}
+
+function readStoredSelection(): SyncSelection {
   try {
     const raw = globalThis.localStorage?.getItem(USER_STORE_KEY);
 
-    return raw ? extractEntries(JSON.parse(raw)) : [];
+    return raw ? extractSelection(JSON.parse(raw)) : { kind: "default" };
   } catch {
-    return [];
+    return { kind: "default" };
   }
 }
 
-export function currentSyncEntries(): string[] {
-  if (entries === null) entries = readStoredEntries();
+function sameSelection(left: SyncSelection, right: SyncSelection): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "default" || right.kind === "default") return true;
 
-  return [...entries];
+  return JSON.stringify(left.paths) === JSON.stringify(right.paths);
+}
+
+export function currentSyncEntries(): SyncSelection {
+  if (selection === null) selection = readStoredSelection();
+
+  return selection.kind === "default"
+    ? { kind: "default" }
+    : { kind: "explicit", paths: [...selection.paths] };
 }
 
 /** Returns true when the model's sync paths differ from the ones already known. */
 export function syncEntriesFromModel(model: unknown): boolean {
-  const next = extractEntries(model);
-  const previous = entries ?? readStoredEntries();
-  const changed = JSON.stringify(next) !== JSON.stringify(previous);
+  const next = extractSelection(model);
+  const previous = selection ?? readStoredSelection();
+  const changed = !sameSelection(next, previous);
 
-  entries = next;
+  selection = next;
 
   if (changed) {
     cachedEntriesKey = "";
@@ -65,9 +90,20 @@ export function syncEntriesFromModel(model: unknown): boolean {
 }
 
 export function resetKubeconfigSyncForTests(): void {
-  entries = null;
+  selection = null;
   cachedEntriesKey = "";
   cachedFiles = [];
+  defaultPathsPromise = undefined;
+}
+
+async function defaultSyncEntries(): Promise<string[]> {
+  defaultPathsPromise ??= invokeCommand<{ kube?: unknown }>("freelens_user_directories", {})
+    .then((directories) =>
+      typeof directories?.kube === "string" && directories.kube ? [directories.kube] : [],
+    )
+    .catch(() => []);
+
+  return defaultPathsPromise;
 }
 
 /**
@@ -75,7 +111,8 @@ export function resetKubeconfigSyncForTests(): void {
  * files. Results are cached until the entries change or refresh is requested.
  */
 export async function getSyncedKubeconfigFiles(refresh = false): Promise<string[]> {
-  const paths = currentSyncEntries();
+  const current = currentSyncEntries();
+  const paths = current.kind === "default" ? await defaultSyncEntries() : current.paths;
   const key = JSON.stringify(paths);
 
   if (!refresh && key === cachedEntriesKey) return [...cachedFiles];
