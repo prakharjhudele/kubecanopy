@@ -2357,6 +2357,31 @@ async fn run_suite() {
         .unwrap();
     assert_eq!(confirm["object"]["data"]["greeting"], "updated-by-e2e");
 
+    // k8s.patchResource: Freelens's YAML editor saves with an RFC 6902 JSON
+    // Patch; verify a replace operation lands and returns the updated object.
+    let out = h
+        .ok(
+            "k8s.patchResource",
+            json!({
+                "context": ctx, "kind": "ConfigMap", "namespace": NS, "name": CM,
+                "group": "", "version": "v1", "plural": "configmaps",
+                "operations": [
+                    { "op": "replace", "path": "/data/greeting", "value": "patched-by-e2e" }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(out["data"]["greeting"], "patched-by-e2e");
+    let confirm = h
+        .reg
+        .invoke(
+            "k8s.getObject",
+            json!({ "context": ctx, "kind": "ConfigMap", "namespace": NS, "name": CM }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(confirm["object"]["data"]["greeting"], "patched-by-e2e");
+
     let out = h
         .ok(
             "k8s.scale",

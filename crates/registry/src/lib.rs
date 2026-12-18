@@ -566,6 +566,9 @@ fn build_with(
     reg.register(srelens_kube::actions::delete_resource_capability(
         cache.clone(),
     ));
+    reg.register(srelens_kube::actions::patch_resource_capability(
+        cache.clone(),
+    ));
     reg.register(srelens_kube::actions::scale_capability(cache.clone()));
     reg.register(srelens_kube::actions::rollout_restart_capability(
         cache.clone(),

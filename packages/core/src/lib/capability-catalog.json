@@ -952,6 +952,15 @@
     "confirm": null
   },
   {
+    "id": "k8s.patchResource",
+    "readOnly": false,
+    "destructive": false,
+    "requiresConfirm": true,
+    "sensitive": false,
+    "impact": "medium",
+    "confirm": "Save these changes[ to {resource}][ in cluster {cluster}]? The resource is patched in place."
+  },
+  {
     "id": "k8s.podConnections",
     "readOnly": true,
     "destructive": false,

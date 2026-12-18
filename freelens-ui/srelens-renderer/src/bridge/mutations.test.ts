@@ -252,20 +252,57 @@ describe("kube write bridge", () => {
     expect(yaml.load(apply.yaml)).toMatchObject(manifest);
   });
 
-  it("applies Freelens' YAML editor JSON Patch by patching the live object and calling k8s.applyManifest", async () => {
-    const live = {
+  it("sends Freelens' YAML editor JSON Patch to k8s.patchResource without a server-side apply", async () => {
+    const operations = [
+      { op: "replace", path: "/spec/template/spec/containers/0/env/0/value", value: "60" },
+      { op: "add", path: "/metadata/labels/team", value: "platform" },
+      { op: "add", path: "/metadata/annotations", value: {} },
+      { op: "add", path: "/metadata/annotations/freelens.app~1resource-version", value: "v1" },
+    ];
+    const updated = {
       apiVersion: "apps/v1",
       kind: "Deployment",
-      metadata: { name: "web", namespace: "default", resourceVersion: "7", labels: { app: "web" } },
+      metadata: { name: "web", namespace: "default", resourceVersion: "8", labels: { app: "web", team: "platform" } },
       spec: { replicas: 2 },
     };
     handler = (command, args) => {
       if (command === "invoke_capability" && args?.id === "k8s.listContexts") return { contexts: [context] };
-      if (command === "invoke_capability" && args?.id === "k8s.applyManifest") {
-        return { applied: true, documents: [{ kind: "Deployment", name: "web", applied: true }] };
-      }
-      if (command === "freelens_kube_get") {
-        return { status: 200, body: live };
+      if (command === "invoke_capability" && args?.id === "k8s.listApiKinds") return { kinds };
+      if (command === "invoke_capability" && args?.id === "k8s.patchResource") return updated;
+      return null;
+    };
+    const { forkFetch } = await import("./fetch");
+
+    const res = await forkFetch(proxyUrl("/apis/apps/v1/namespaces/default/deployments/web"), {
+      method: "PATCH",
+      headers: { "content-type": "application/json-patch+json" },
+      body: JSON.stringify(operations),
+    });
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual(updated);
+    expect(capabilityCalls("k8s.patchResource")[0]).toEqual({
+      context: "pinned-demo",
+      kind: "Deployment",
+      namespace: "default",
+      name: "web",
+      group: "apps",
+      version: "v1",
+      plural: "deployments",
+      operations,
+    });
+    expect(capabilityCalls("k8s.applyManifest")).toEqual([]);
+    expect(calls.some((call) => call.command === "freelens_kube_get")).toBe(false);
+  });
+
+  it("maps a JSON Patch refusal from k8s.patchResource onto a Kubernetes Status response", async () => {
+    handler = (command, args) => {
+      if (command === "invoke_capability" && args?.id === "k8s.listContexts") return { contexts: [context] };
+      if (command === "invoke_capability" && args?.id === "k8s.listApiKinds") return { kinds };
+      if (command === "invoke_capability" && args?.id === "k8s.patchResource") {
+        throw new Error(
+          'ApiError: the server rejected our request due to an error in our request (422): replace operation does not apply: doc is missing path: "/spec/strategy/type"',
+        );
       }
       return null;
     };
@@ -274,46 +311,11 @@ describe("kube write bridge", () => {
     const res = await forkFetch(proxyUrl("/apis/apps/v1/namespaces/default/deployments/web"), {
       method: "PATCH",
       headers: { "content-type": "application/json-patch+json" },
-      body: JSON.stringify([
-        { op: "replace", path: "/spec/replicas", value: 7 },
-        { op: "add", path: "/metadata/labels/team", value: "platform" },
-        { op: "add", path: "/metadata/annotations", value: {} },
-        { op: "add", path: "/metadata/annotations/freelens.app~1resource-version", value: "v1" },
-      ]),
-    });
-
-    expect(res.status).toBe(200);
-    const apply = capabilityCalls("k8s.applyManifest")[0] as { yaml: string; namespace: string };
-    expect(apply.namespace).toBe("default");
-    expect(yaml.load(apply.yaml)).toMatchObject({
-      apiVersion: "apps/v1",
-      kind: "Deployment",
-      metadata: {
-        name: "web",
-        namespace: "default",
-        labels: { app: "web", team: "platform" },
-        annotations: { "freelens.app/resource-version": "v1" },
-      },
-      spec: { replicas: 7 },
-    });
-  });
-
-  it("rejects a JSON patch that points outside the live object", async () => {
-    handler = (command, args) => {
-      if (command === "invoke_capability" && args?.id === "k8s.listContexts") return { contexts: [context] };
-      if (command === "freelens_kube_get") {
-        return { status: 200, body: { apiVersion: "apps/v1", kind: "Deployment", metadata: { name: "web", namespace: "default" }, spec: { replicas: 2 } } };
-      }
-      return null;
-    };
-    const { forkFetch } = await import("./fetch");
-
-    const res = await forkFetch(proxyUrl("/apis/apps/v1/namespaces/default/deployments/web"), {
-      method: "PATCH",
       body: JSON.stringify([{ op: "replace", path: "/spec/strategy/type", value: "Recreate" }]),
     });
 
     expect(res.status).toBe(422);
+    await expect(res.json()).resolves.toMatchObject({ kind: "Status", status: "Failure", reason: "Invalid" });
     expect(capabilityCalls("k8s.applyManifest")).toEqual([]);
   });
 

@@ -179,11 +179,13 @@ into Kubernetes `Status` responses with best-effort HTTP status codes.
 | `PATCH …/<workload>/<name>` with Freelens's `kubectl.kubernetes.io/restartedAt` template annotation patch | `k8s.rolloutRestart` | Returns the refreshed workload object |
 | `PATCH /api/v1/nodes/<name>` with `{spec:{unschedulable}}` | `k8s.cordonNode` | Cordon / uncordon from the node menu |
 | `PUT` full object, or `POST` collection | `k8s.applyManifest` | Manifest serialized as YAML; field conflicts come back as HTTP 409 with the conflict message; the refreshed object is fetched for the response |
-| `PATCH` object with an RFC 6902 JSON Patch array (Freelens's YAML editor save) | `k8s.applyManifest` | The bridge fetches the live object, applies the JSON Patch locally, then server-side-applies the resulting complete manifest |
+| `PATCH` object with an RFC 6902 JSON Patch array (Freelens's YAML editor save) | `k8s.patchResource` | Sends the operations as `application/json-patch+json` to the API server, matching Freelens; fields owned by another manager (for example `kubectl-client-side-apply`) update without a server-side-apply conflict, and the updated object is returned |
 
 Other partial patches (for example arbitrary label/finalizer merge patches),
 the Pod `/resize` subresource, and unimplemented routes answer HTTP 501 with
-an explicit message instead of being approximated.
+an explicit message instead of being approximated. The JSON Patch capability
+redacts its `operations` payload in the audit trail because operation values
+can carry Secret data.
 
 ### `/api/*` proxy routes
 

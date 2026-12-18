@@ -9,7 +9,7 @@ use kube::api::{Api, DeleteParams, DynamicObject, EvictParams, ListParams, Patch
 use kube::core::ApiResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::client_cache::ClientCache;
 use crate::connect::request_timeout;
@@ -255,6 +255,97 @@ pub fn delete_resource_capability(cache: Arc<ClientCache>) -> Capability {
                     .map_err(|_| CapabilityError::Handler("delete timed out".into()))?
                     .map_err(|e| CapabilityError::Handler(e.to_string()))?;
                 Ok(ActionOut { name: input.name, ok: true })
+            }
+        },
+    )
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PatchResourceIn {
+    pub context: String,
+    /// Built-in kind (e.g. "Deployment") or a custom resource's kind.
+    pub kind: String,
+    #[serde(default)]
+    pub namespace: String,
+    pub name: String,
+    /// Custom resource coordinates (group, version and plural together) when
+    /// the kind is not in the built-in table.
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub plural: Option<String>,
+    /// RFC 6902 JSON Patch operations, sent as `application/json-patch+json`.
+    pub operations: Vec<Value>,
+}
+
+/// `k8s.patchResource` — apply an RFC 6902 JSON Patch to one resource.
+///
+/// Freelens's YAML editor saves by sending the JSON Patch computed from the
+/// draft with `application/json-patch+json`. Applying the resulting complete
+/// object with server-side apply instead makes the edit conflict with fields
+/// owned by other managers (for example `kubectl-client-side-apply`); this
+/// capability sends the patch itself, so edits behave like Freelens's.
+pub fn patch_resource_capability(cache: Arc<ClientCache>) -> Capability {
+    Capability::typed::<PatchResourceIn, Value, _, _>(
+        "k8s.patchResource",
+        "apply an RFC 6902 JSON Patch to a resource (Freelens YAML editor save)",
+        Annotations::MUTATING.with_confirm(
+            "Save these changes[ to {resource}][ in cluster {cluster}]? The resource is patched in place.",
+        ),
+        move |input: PatchResourceIn| {
+            let cache = cache.clone();
+            async move {
+                let given = [&input.group, &input.version, &input.plural]
+                    .iter()
+                    .filter(|field| field.is_some())
+                    .count();
+                if given != 0 && given != 3 {
+                    return Err(CapabilityError::Handler(
+                        "a custom resource needs its group, version and plural together".into(),
+                    ));
+                }
+                if input.operations.is_empty() {
+                    return Err(CapabilityError::InvalidInput(
+                        "a JSON Patch needs at least one operation".into(),
+                    ));
+                }
+                let patch: json_patch::Patch =
+                    serde_json::from_value(Value::Array(input.operations)).map_err(|error| {
+                        CapabilityError::InvalidInput(format!("invalid JSON Patch: {error}"))
+                    })?;
+                let (ar, namespaced) = resolve_kind(
+                    &input.kind,
+                    Some(&input.namespace),
+                    input.group.as_deref(),
+                    input.version.as_deref(),
+                    input.plural.as_deref(),
+                )?;
+                let client = cache.get(&input.context).await.map_err(CapabilityError::Handler)?;
+                let namespaced = match (&input.group, &input.version, &input.plural) {
+                    (Some(g), Some(v), Some(p)) => {
+                        served_scope(&client, g, v, p, &input.kind).await?
+                    }
+                    _ => namespaced,
+                };
+                let api = scoped_api(client, &ar, namespaced, &input.namespace);
+                let updated = tokio::time::timeout(
+                    request_timeout(),
+                    api.patch(
+                        &input.name,
+                        &PatchParams::default(),
+                        &Patch::Json::<()>(patch),
+                    ),
+                )
+                .await
+                .map_err(|_| CapabilityError::Handler("patch timed out".into()))?
+                .map_err(|error| CapabilityError::Handler(error.to_string()))?;
+                serde_json::to_value(updated).map_err(|error| {
+                    CapabilityError::Handler(format!(
+                        "could not serialize patched resource: {error}"
+                    ))
+                })
             }
         },
     )
@@ -508,6 +599,11 @@ mod tests {
         assert_eq!(scale.id, "k8s.scale");
         assert!(scale.annotations.requires_confirm);
         assert!(!scale.annotations.read_only);
+        let patch = patch_resource_capability(cache());
+        assert_eq!(patch.id, "k8s.patchResource");
+        assert!(patch.annotations.requires_confirm);
+        assert!(!patch.annotations.read_only);
+        assert!(!patch.annotations.destructive);
         let restart = rollout_restart_capability(cache());
         assert_eq!(restart.id, "k8s.rolloutRestart");
         assert!(restart.annotations.requires_confirm);
@@ -535,6 +631,7 @@ mod tests {
                 "acme.io/v1",
                 vec![resource("widgets", "Widget", true), resource("deployments", "Deployment", true)],
             ),
+            "/apis/apps/v1" => ("apps/v1", vec![resource("deployments", "Deployment", true)]),
             "/apis/acme.io/v1beta1" => ("acme.io/v1beta1", vec![resource("gadgets", "Gadget", false)]),
             "/api/v1" => ("v1", vec![resource("secrets", "Secret", true), resource("configmaps", "ConfigMap", true)]),
             _ => return None,
@@ -748,6 +845,164 @@ mod tests {
             .await;
             assert!(out.is_err(), "{group}/{version}/{plural} must be refused, got {out:?}");
             assert!(seen.is_empty(), "nothing may reach the cluster for {group}/{version}/{plural}: {seen:?}");
+        }
+    }
+
+    /// Runs `k8s.patchResource` against a fake API server that answers
+    /// discovery from [`served`] and records each request's method, path,
+    /// content-type and parsed body.
+    async fn patch(
+        input: Value,
+        status: u16,
+        body: Value,
+    ) -> (
+        Result<Value, CapabilityError>,
+        Vec<(String, String, String, Value)>,
+    ) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let body_text = body.to_string();
+        let service = tower::service_fn(move |request: http::Request<kube::client::Body>| {
+            let log = log.clone();
+            let body_text = body_text.clone();
+            async move {
+                let method = request.method().to_string();
+                let path = request.uri().path().to_string();
+                let content_type = request
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let body_bytes = request.into_body().collect_bytes().await.unwrap();
+                let parsed = if body_bytes.is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_slice(&body_bytes).unwrap_or(Value::Null)
+                };
+                log.lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), content_type, parsed));
+                let (reply_status, reply_body) = if method == "GET" {
+                    match served(&path) {
+                        Some(list) => (200, list.to_string()),
+                        None => (status, body_text),
+                    }
+                } else {
+                    (status, body_text)
+                };
+                Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(reply_status)
+                        .header("content-type", "application/json")
+                        .body(kube::client::Body::from(reply_body.into_bytes()))
+                        .unwrap(),
+                )
+            }
+        });
+        let cache = cache();
+        cache
+            .preload("prod", kube::Client::new(service, "default"))
+            .await;
+        let out = (patch_resource_capability(cache).handler)(input).await;
+        let seen = seen.lock().unwrap().clone();
+        (out, seen)
+    }
+
+    #[tokio::test]
+    async fn patch_resource_sends_freelens_json_patch_with_json_patch_content_type() {
+        let operations = json!([
+            { "op": "replace", "path": "/spec/template/spec/containers/0/env/0/value", "value": "60" },
+            { "op": "add", "path": "/metadata/annotations", "value": {} }
+        ]);
+        let updated = json!({
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": { "name": "web", "namespace": "default", "annotations": {} },
+            "spec": { "template": { "spec": { "containers": [{
+                "name": "web",
+                "env": [{ "name": "PROCESSING_SLA", "value": "60" }]
+            }] } } }
+        });
+        let (out, seen) = patch(
+            json!({
+                "context": "prod", "kind": "Deployment", "namespace": "default", "name": "web",
+                "group": "apps", "version": "v1", "plural": "deployments", "operations": operations
+            }),
+            200,
+            updated.clone(),
+        )
+        .await;
+        let out = out.expect("the patch is sent");
+        assert_eq!(out, updated);
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(seen[0].0, "GET");
+        assert_eq!(seen[0].1, "/apis/apps/v1");
+        assert_eq!(seen[1].0, "PATCH");
+        assert_eq!(seen[1].1, "/apis/apps/v1/namespaces/default/deployments/web");
+        assert_eq!(seen[1].2, "application/json-patch+json");
+        assert_eq!(seen[1].3, operations);
+    }
+
+    #[tokio::test]
+    async fn patch_resource_reaches_a_custom_resource_and_reports_a_refusal() {
+        let (out, seen) = patch(
+            json!({
+                "context": "prod", "kind": "Widget", "namespace": "team", "name": "left",
+                "group": "acme.io", "version": "v1", "plural": "widgets",
+                "operations": [{ "op": "replace", "path": "/spec/size", "value": 2 }]
+            }),
+            422,
+            json!({
+                "apiVersion": "v1", "kind": "Status", "status": "Failure",
+                "reason": "Invalid", "code": 422,
+                "message": "Widget.acme.io \"left\" is invalid: spec.size: Invalid value"
+            }),
+        )
+        .await;
+        let Err(CapabilityError::Handler(message)) = out else {
+            panic!("a rejected patch must not read as success, got {out:?}");
+        };
+        assert!(message.contains("spec.size"), "{message}");
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(seen[0].1, "/apis/acme.io/v1");
+        assert_eq!(seen[1].0, "PATCH");
+        assert_eq!(seen[1].1, "/apis/acme.io/v1/namespaces/team/widgets/left");
+        assert_eq!(seen[1].2, "application/json-patch+json");
+        assert_eq!(
+            seen[1].3,
+            json!([{ "op": "replace", "path": "/spec/size", "value": 2 }])
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_resource_refuses_invalid_coordinates_and_operations_before_sending() {
+        let cases = [
+            // Partial custom-resource coordinates.
+            json!({
+                "context": "prod", "kind": "Deployment", "namespace": "default", "name": "web",
+                "group": "acme.io", "operations": [{ "op": "replace", "path": "/spec/replicas", "value": 2 }]
+            }),
+            // Unsupported kind without coordinates.
+            json!({
+                "context": "prod", "kind": "Widget", "namespace": "team", "name": "left",
+                "operations": [{ "op": "replace", "path": "/spec/size", "value": 2 }]
+            }),
+            // Empty patch.
+            json!({
+                "context": "prod", "kind": "ConfigMap", "namespace": "default", "name": "cfg",
+                "operations": []
+            }),
+            // Malformed JSON Patch operation.
+            json!({
+                "context": "prod", "kind": "ConfigMap", "namespace": "default", "name": "cfg",
+                "operations": [{ "op": "explode", "path": "/data", "value": "x" }]
+            }),
+        ];
+        for input in cases {
+            let (out, seen) = patch(input.clone(), 200, json!({})).await;
+            assert!(out.is_err(), "must be refused: {input}");
+            assert!(seen.is_empty(), "nothing may reach the cluster for {input}: {seen:?}");
         }
     }
 }

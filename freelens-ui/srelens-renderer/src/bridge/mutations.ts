@@ -8,6 +8,7 @@
 //   DELETE object                       -> k8s.deleteResource
 //   POST   .../pods/<name>/eviction     -> k8s.evictPod
 //   PATCH  .../<resource>/<name>/scale  -> k8s.scale
+//   PATCH  .../<resource>/<name> (JSON Patch array) -> k8s.patchResource
 //   PATCH  workload restart annotation  -> k8s.rolloutRestart
 //   PATCH  node spec.unschedulable      -> k8s.cordonNode
 //   POST collection / PUT object        -> k8s.applyManifest (create or edit YAML)
@@ -20,7 +21,6 @@ import { invokeCapability } from "./backend";
 import { backendContext, type ContextDto } from "./contexts";
 import {
   capabilityErrorResponse,
-  errorText,
   jsonResponse,
   parseJsonText,
   reasonForStatus,
@@ -179,151 +179,50 @@ async function applyManifest(
   }
 }
 
-function decodeJsonPointer(path: string): string[] {
-  if (path === "") return [];
-  if (!path.startsWith("/")) throw new Error("invalid JSON patch path: " + path);
-  return path
-    .slice(1)
-    .split("/")
-    .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"));
-}
-
-function readAtPointer(root: unknown, tokens: string[]): unknown {
-  let current: any = root;
-  for (const token of tokens) {
-    if (current === null || typeof current !== "object") throw new Error("path does not exist");
-    if (Array.isArray(current)) {
-      const index = Number(token);
-      if (!Number.isInteger(index) || index < 0 || index >= current.length) throw new Error("array index out of range");
-      current = current[index];
-    } else {
-      if (!(token in current)) throw new Error("path does not exist: " + token);
-      current = current[token];
-    }
-  }
-  return current;
-}
-
-/** Applies one RFC 6902 JSON Patch operation, mutating doc in place or returning a replacement root. */
-function applyJsonPatchOperation(doc: unknown, operation: JsonRecord): unknown {
-  const op = String(operation.op ?? "");
-  const tokens = decodeJsonPointer(String(operation.path ?? ""));
-  const parentTokens = tokens.slice(0, -1);
-  const last = tokens[tokens.length - 1];
-
-  const addValue = (value: unknown) => {
-    const copy = value === undefined ? undefined : structuredClone(value);
-    if (tokens.length === 0) return copy;
-    const parent = readAtPointer(doc, parentTokens) as any;
-    if (Array.isArray(parent)) {
-      if (last === "-") {
-        parent.push(copy);
-      } else {
-        const index = Number(last);
-        if (!Number.isInteger(index) || index < 0 || index > parent.length) {
-          throw new Error("array index out of range");
-        }
-        parent.splice(index, 0, copy);
-      }
-    } else if (parent !== null && typeof parent === "object") {
-      parent[last] = copy;
-    } else {
-      throw new Error("parent path does not exist");
-    }
-    return doc;
-  };
-
-  switch (op) {
-    case "add":
-      return addValue(operation.value);
-    case "replace": {
-      if (tokens.length === 0) return structuredClone(operation.value);
-      const parent = readAtPointer(doc, parentTokens) as any;
-      if (Array.isArray(parent)) {
-        const index = Number(last);
-        if (!Number.isInteger(index) || index < 0 || index >= parent.length) {
-          throw new Error("array index out of range");
-        }
-        parent[index] = structuredClone(operation.value);
-      } else if (parent !== null && typeof parent === "object") {
-        if (!(last in parent)) throw new Error("path does not exist: " + operation.path);
-        parent[last] = structuredClone(operation.value);
-      } else {
-        throw new Error("parent path does not exist");
-      }
-      return doc;
-    }
-    case "remove": {
-      const parent = readAtPointer(doc, parentTokens) as any;
-      if (Array.isArray(parent)) {
-        const index = Number(last);
-        if (!Number.isInteger(index) || index < 0 || index >= parent.length) {
-          throw new Error("array index out of range");
-        }
-        parent.splice(index, 1);
-      } else if (parent !== null && typeof parent === "object") {
-        if (!(last in parent)) throw new Error("path does not exist: " + operation.path);
-        delete parent[last];
-      } else {
-        throw new Error("parent path does not exist");
-      }
-      return doc;
-    }
-    case "copy": {
-      const source = readAtPointer(doc, decodeJsonPointer(String(operation.from ?? "")));
-      return addValue(source);
-    }
-    case "move": {
-      const source = readAtPointer(doc, decodeJsonPointer(String(operation.from ?? "")));
-      const copy = structuredClone(source);
-      const without = applyJsonPatchOperation(doc, { op: "remove", path: operation.from });
-      return applyJsonPatchOperation(without, { op: "add", path: operation.path, value: copy });
-    }
-    case "test": {
-      const actual = readAtPointer(doc, tokens);
-      if (JSON.stringify(actual) !== JSON.stringify(operation.value)) {
-        throw new Error("test operation failed at " + operation.path);
-      }
-      return doc;
-    }
-    default:
-      throw new Error("unsupported JSON patch op: " + op);
-  }
-}
-
 /**
- * Freelens' YAML editor does not PUT the whole object: it computes an RFC 6902
- * JSON Patch from the first draft to the edited YAML and PATCHes that. To keep
- * using k8s.applyManifest (server-side apply, audited), fetch the live object,
- * apply the patch locally, and apply the resulting complete manifest.
+ * Freelens' YAML editor does not PUT or server-side-apply the whole object:
+ * it computes an RFC 6902 JSON Patch from the first draft to the edited YAML
+ * and PATCHes that with `application/json-patch+json`. Send the same patch
+ * through the audited k8s.patchResource capability so fields owned by another
+ * manager (for example `kubectl-client-side-apply`) update without a
+ * server-side-apply conflict, exactly as they do in Freelens.
  */
 async function applyJsonPatch(ctx: ContextDto, parsed: ParsedKubePath, operations: unknown[]): Promise<Response> {
   if (!parsed.name) return statusFailure(400, "patch requires a resource name", "BadRequest");
-  const objectPath = objectPathOf(parsed, parsed.name);
-  const current = asRecord(await fetchObject(ctx, objectPath));
-  if (!current) {
-    return statusFailure(404, "resource " + parsed.name + " was not found", "NotFound");
+  const resolved = await resolveKind(ctx, parsed);
+  if (!resolved) {
+    return statusFailure(404, "unknown resource " + parsed.plural + " in " + parsed.apiVersion, "NotFound");
   }
   if (operations.length === 0) {
+    const current = await fetchObject(ctx, objectPathOf(parsed, parsed.name));
+    if (!current) {
+      return statusFailure(404, "resource " + parsed.name + " was not found", "NotFound");
+    }
     return jsonResponse(200, current);
   }
 
-  let patched: unknown = structuredClone(current);
   try {
-    for (const raw of operations) {
-      const operation = asRecord(raw);
-      if (!operation) throw new Error("each JSON patch operation must be an object");
-      patched = applyJsonPatchOperation(patched, operation);
+    const updated = await invokeCapability<unknown>("k8s.patchResource", {
+      context: backendContext(ctx),
+      kind: resolved.kind,
+      namespace: parsed.namespace ?? "",
+      name: parsed.name,
+      group: resolved.group,
+      version: resolved.version,
+      plural: resolved.plural,
+      operations,
+    });
+    if (updated !== undefined && updated !== null) {
+      return jsonResponse(200, updated);
     }
   } catch (error) {
-    return statusFailure(422, "could not apply JSON patch: " + errorText(error), "Invalid");
+    return capabilityErrorResponse(error);
   }
-
-  const manifest = asRecord(patched);
-  if (!manifest) {
-    return statusFailure(422, "the edited manifest is not an object", "Invalid");
-  }
-  return applyManifest(ctx, parsed, manifest, "PATCH");
+  return jsonResponse(200, {
+    apiVersion: parsed.apiVersion,
+    kind: resolved.kind,
+    metadata: { name: parsed.name, namespace: parsed.namespace },
+  });
 }
 
 async function deleteResource(ctx: ContextDto, parsed: ParsedKubePath, url: URL): Promise<Response> {

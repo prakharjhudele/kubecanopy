@@ -286,9 +286,11 @@ pub fn redact(args: &Value, sensitive: bool) -> Value {
     /// secret material with no credential-shaped key inside it to catch:
     /// `data`/`stringData` on a Secret write (`k8s.updateConfigData` — a
     /// Secret's own keys are things like `username` and `ca.crt`), `yaml` on
-    /// `k8s.applyManifest` and `manifest` on `extensions.configure` (opaque
-    /// strings holding whole manifests), `package` on `extensions.configure`
-    /// and `extensions.packageManifest` (a whole app package as base64, up to
+    /// `k8s.applyManifest`, `operations` on `k8s.patchResource` (an RFC 6902
+    /// JSON Patch whose values can carry a Secret's data), and `manifest` on
+    /// `extensions.configure` (opaque strings holding whole manifests),
+    /// `package` on `extensions.configure` and
+    /// `extensions.packageManifest` (a whole app package as base64, up to
     /// 512 MiB of it, #562), and
     /// `values` on the helm install/upgrade/template capabilities (user YAML
     /// that routinely holds registry credentials and database passwords).
@@ -296,13 +298,14 @@ pub fn redact(args: &Value, sensitive: bool) -> Value {
     /// Matched EXACTLY, not as substrings, so `metadata` stays readable — the
     /// point is to keep the shape of a call auditable while dropping the part
     /// that carries secrets.
-    const PAYLOAD_FIELDS: [&str; 6] = [
+    const PAYLOAD_FIELDS: [&str; 7] = [
         "data",
         "stringdata",
         "yaml",
         "values",
         "manifest",
         "package",
+        "operations",
     ];
     /// Fields holding a map of caller-chosen names to caller-chosen values,
     /// where the NAMES are the auditable shape and every VALUE is treated as a
@@ -1279,6 +1282,25 @@ mod tests {
         let out = redact(&args, false);
         assert_eq!(out["context"], json!("prod"), "which cluster must stay visible");
         assert_eq!(out["yaml"], json!("<redacted>"));
+    }
+
+    /// A JSON Patch operation's `value` can be a Secret's plaintext data.
+    #[test]
+    fn redacts_the_operations_payload_of_a_json_patch() {
+        let args = json!({
+            "context": "prod",
+            "kind": "Secret",
+            "namespace": "default",
+            "name": "db-creds",
+            "operations": [
+                { "op": "replace", "path": "/stringData/password", "value": "hunter2" }
+            ]
+        });
+        let out = redact(&args, false);
+        assert_eq!(out["context"], json!("prod"));
+        assert_eq!(out["kind"], json!("Secret"));
+        assert_eq!(out["name"], json!("db-creds"));
+        assert_eq!(out["operations"], json!("<redacted>"));
     }
 
     /// Helm values are user-supplied YAML and routinely carry registry
