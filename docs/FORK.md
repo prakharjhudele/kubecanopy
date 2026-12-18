@@ -302,7 +302,11 @@ end-to-end to Rust commands/capabilities for real clusters:
     validates pasted YAML in the renderer, saves it through
     `save_pasted_kubeconfig` into the managed kubeconfigs folder, and refreshes
     the catalog. Monaco runs with `editContext: false` because the WebView's
-    EditContext input path dropped paste events.
+    EditContext input path dropped paste events. The `process` shim also leaves
+    `versions.node`/`versions.electron` unset: Monaco treats a process with a
+    string `versions.node` as native Electron and binds Ctrl+C/V to its native
+    clipboard actions, which cannot read the WebView2 clipboard. Without them
+    Monaco takes its web path and native textarea copy/paste works.
 14. **Sync kubeconfig folder(s)/file(s)**: the catalog add menu opens a native
     picker (`freelens_pick_paths`); selected entries persist in the
     `lens-user-store` preference and are expanded by

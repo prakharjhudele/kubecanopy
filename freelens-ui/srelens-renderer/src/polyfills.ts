@@ -31,9 +31,13 @@ const processShim = {
   isMainFrame: !inIframe,
   platform,
   arch: "x64",
+  // No versions.node / versions.electron: Monaco's platform detection treats
+  // any process with a string versions.node as native Electron (isNative=true,
+  // isWeb=false). That binds cut/copy/paste to its native clipboard actions,
+  // which cannot read the WebView2 clipboard and made Ctrl+V/Ctrl+C do nothing
+  // in the Add Clusters from Kubeconfig editor. Keeping the browser versions
+  // makes Monaco use its web clipboard/paste path.
   versions: {
-    node: "22.0.0",
-    electron: "0.0.0",
     chrome: "130.0.0.0",
     v8: "12.0.0",
   },
