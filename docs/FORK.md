@@ -318,8 +318,8 @@ end-to-end to Rust commands/capabilities for real clusters:
     `*.kfg` / `*.config` are picked up just like `config` / `*.yaml`
     (Freelens also keys folder sync on content). Files are decoded like
     Freelens's kubeconfig reader: UTF-8, UTF-8 with BOM, and UTF-16 LE/BE with
-    BOM (Windows PowerShell 5.1 `>` redirection writes UTF-16 LE), with
-    Freelens's ignore list for metadata/editor/backup files. The host watcher
+    BOM (Windows PowerShell 5.1 `>` redirection writes UTF-16 LE); dotfiles
+    and Freelens's ignored metadata/editor/backup names are skipped. The host watcher
     scans synced folders and direct synced files and emits
     `kubeconfig-changed` when files appear, refresh, or disappear. With no
     stored sync preference the whole `~/.kube` folder is synced (Freelens's

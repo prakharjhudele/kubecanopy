@@ -199,14 +199,15 @@ fn collect_kubeconfigs_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf
             }
             collect_kubeconfigs_recursive(&path, depth + 1, out);
         } else if path.is_file()
+            && !name.starts_with('.')
             && !is_ignored_kubeconfig_file_name(name)
             && is_valid_kubeconfig_file(&path)
         {
             // Freelens's kubeconfig folder sync keys on content, not filename
             // extension (files such as my-cluster.kfg work) or encoding (a
             // PowerShell-written UTF-16 config works too). Match that: any
-            // file not on Freelens's ignore list is accepted when it parses as
-            // a kubeconfig.
+            // non-hidden file not on Freelens's ignore list is accepted when
+            // it parses as a kubeconfig.
             out.push(path);
         }
     }
@@ -215,7 +216,8 @@ fn collect_kubeconfigs_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf
 /// File names Freelens's folder sync ignores outright. Mirrors
 /// `ignoredFileNames` and `ignoredFileNamePatterns` in Freelens's
 /// kubeconfig-sync source: OS metadata, editor swap/backup files and the
-/// kubectx/kubens caches. Other dotfiles are still validated by content.
+/// kubectx/kubens caches. Hidden files (leading dot) are skipped before this
+/// check by the directory walker.
 fn is_ignored_kubeconfig_file_name(name: &str) -> bool {
     matches!(
         name,
@@ -1963,10 +1965,9 @@ mod tests {
         let be_config = root.join("big-endian.config");
         std::fs::write(&be_config, utf16_kubeconfig(valid_yaml, false)).unwrap();
 
-        // Freelens only ignores named metadata/backup patterns, not every
-        // dotfile: a hidden kubeconfig is still synced.
-        let dot_file = root.join(".team.kfg");
-        std::fs::write(&dot_file, valid_yaml).unwrap();
+        // Hidden files are skipped even when they hold valid YAML.
+        let hidden_file = root.join(".team.kfg");
+        std::fs::write(&hidden_file, valid_yaml).unwrap();
         for ignored in [
             "Thumbs.db",
             "kubectx",
@@ -1988,7 +1989,8 @@ mod tests {
         assert!(!is_valid_kubeconfig_file(&unpaired));
 
         let discovered = discover_kubeconfig_files_in(root);
-        let mut expected = vec![dot_file, le_kfg, be_config];
+        assert!(!discovered.contains(&hidden_file));
+        let mut expected = vec![le_kfg, be_config];
         expected.sort();
         assert_eq!(discovered, expected);
         assert!(discovered.iter().all(|path| is_valid_kubeconfig_file(path)));
