@@ -1123,6 +1123,15 @@
     "confirm": "Change the replica count[ of {resource}][ in cluster {cluster}]?"
   },
   {
+    "id": "k8s.securityOverview",
+    "readOnly": true,
+    "destructive": false,
+    "requiresConfirm": false,
+    "sensitive": false,
+    "impact": "low",
+    "confirm": null
+  },
+  {
     "id": "k8s.serviceHealthProbe",
     "readOnly": true,
     "destructive": false,

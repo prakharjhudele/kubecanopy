@@ -1,0 +1,634 @@
+.SecurityView {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+  padding-bottom: 8px;
+  color: var(--textColorPrimary);
+  font-size: 13px;
+}
+
+.SecurityView h1,
+.SecurityView h2,
+.SecurityView p {
+  margin: 0;
+}
+
+.SecurityView-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.SecurityView-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.SecurityView-headerIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 15%, var(--contentColor));
+}
+
+.SecurityView-headerIcon .Icon {
+  font-size: 22px;
+}
+
+.SecurityView h1 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.SecurityView-heading p {
+  margin-top: 3px;
+  color: var(--textColorSecondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.SecurityView button {
+  font: inherit;
+  color: inherit;
+}
+
+.SecurityView-refresh,
+.SecurityView-error button,
+.SecurityView-clearFilter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 6px 11px;
+  border: 1px solid var(--borderColor);
+  border-radius: 5px;
+  background: var(--contentColor);
+  color: var(--textColorPrimary);
+  cursor: pointer;
+}
+
+.SecurityView-refresh:hover:not(:disabled),
+.SecurityView-error button:hover:not(:disabled),
+.SecurityView-clearFilter:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.SecurityView-refresh:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.SecurityView-refresh .Icon,
+.SecurityView-error .Icon,
+.SecurityView-search .Icon,
+.SecurityView-warnings > .Icon,
+.SecurityView-empty > .Icon,
+.SecurityView-clean .Icon {
+  font-size: 16px;
+}
+
+.SecurityView-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.SecurityView-summaryCard {
+  --severity-color: var(--textColorSecondary);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 11px 13px;
+  border: 1px solid var(--borderColor);
+  border-top: 3px solid var(--severity-color);
+  border-radius: 6px;
+  background: var(--contentColor);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background 0.12s ease;
+}
+
+.SecurityView-summaryCard:hover,
+.SecurityView-summaryCard.is-active {
+  border-color: var(--severity-color);
+  background: color-mix(in srgb, var(--severity-color) 8%, var(--contentColor));
+}
+
+.SecurityView-summaryCard--critical {
+  --severity-color: var(--colorError);
+}
+
+.SecurityView-summaryCard--high {
+  --severity-color: color-mix(in srgb, var(--colorError) 72%, var(--colorWarning));
+}
+
+.SecurityView-summaryCard--medium {
+  --severity-color: var(--colorWarning);
+}
+
+.SecurityView-summaryCard--low {
+  --severity-color: var(--colorInfo, var(--primary));
+}
+
+.SecurityView-summaryLabel {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--severity-color);
+}
+
+.SecurityView-summaryCount {
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.1;
+}
+
+.SecurityView-summaryBreakdown {
+  color: var(--textColorSecondary);
+  font-size: 11px;
+}
+
+.SecurityView-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.SecurityView-tabs {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--borderColor);
+  border-radius: 6px;
+  background: var(--contentColor);
+}
+
+.SecurityView-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  color: var(--textColorSecondary);
+}
+
+.SecurityView-tab.is-active {
+  background: color-mix(in srgb, var(--primary) 16%, var(--contentColor));
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.SecurityView-tabCount {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--textColorPrimary) 10%, transparent);
+  color: inherit;
+  font-size: 11px;
+  text-align: center;
+}
+
+.SecurityView-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  max-width: 380px;
+  padding: 5px 9px;
+  border: 1px solid var(--borderColor);
+  border-radius: 5px;
+  background: var(--layoutBackground, var(--contentColor));
+  color: var(--textColorSecondary);
+}
+
+.SecurityView-search:focus-within {
+  border-color: var(--primary);
+}
+
+.SecurityView-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--textColorPrimary);
+  font: inherit;
+}
+
+.SecurityView-search input::placeholder {
+  color: var(--textColorSecondary);
+  opacity: 0.8;
+}
+
+.SecurityView-clearFilter {
+  padding: 5px 9px;
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--borderColor));
+  background: color-mix(in srgb, var(--primary) 8%, var(--contentColor));
+}
+
+.SecurityView-warnings,
+.SecurityView-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--colorWarning) 45%, var(--borderColor));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--colorWarning) 10%, var(--contentColor));
+}
+
+.SecurityView-warnings ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--textColorSecondary);
+}
+
+.SecurityView-error {
+  border-color: color-mix(in srgb, var(--colorError) 50%, var(--borderColor));
+  background: color-mix(in srgb, var(--colorError) 10%, var(--contentColor));
+}
+
+.SecurityView-errorBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.SecurityView-errorBody span {
+  color: var(--textColorSecondary);
+  font-size: 12px;
+}
+
+.SecurityView-loading,
+.SecurityView-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 16px;
+  border: 1px solid var(--borderColor);
+  border-radius: 6px;
+  background: var(--contentColor);
+  color: var(--textColorSecondary);
+  text-align: center;
+}
+
+.SecurityView-empty .Icon {
+  font-size: 22px;
+  color: var(--textColorSecondary);
+}
+
+.SecurityView-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--borderColor);
+  border-radius: 6px;
+  background: var(--contentColor);
+  line-height: 1.5;
+}
+
+.SecurityView-setup h2 {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.SecurityView-setup p {
+  max-width: 760px;
+  color: var(--textColorSecondary);
+}
+
+.SecurityView-panelIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--contentColor));
+}
+
+.SecurityView-command {
+  margin: 10px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--borderColor);
+  border-radius: 5px;
+  background: var(--layoutBackground, var(--layoutTabsBackground));
+  overflow-x: auto;
+}
+
+.SecurityView-command code,
+.SecurityView-reportMeta code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.SecurityView-muted {
+  color: var(--textColorSecondary);
+  font-size: 12px;
+}
+
+.SecurityView-imageList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.SecurityView-imageCard {
+  border: 1px solid var(--borderColor);
+  border-radius: 6px;
+  background: var(--contentColor);
+  overflow: hidden;
+}
+
+.SecurityView-imageCard.is-open {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--borderColor));
+}
+
+.SecurityView-imageHeader {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.SecurityView-imageHeader:hover {
+  background: color-mix(in srgb, var(--textColorPrimary) 4%, transparent);
+}
+
+.SecurityView-chevron {
+  color: var(--textColorSecondary);
+  line-height: 0;
+}
+
+.SecurityView-imageMain {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.SecurityView-imageName {
+  overflow: hidden;
+  color: var(--textColorPrimary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.SecurityView-imageMeta {
+  color: var(--textColorSecondary);
+  font-size: 12px;
+}
+
+.SecurityView-imageCounts {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.SecurityView-countChips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.SecurityView-chip,
+.SecurityView-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.SecurityView-chip strong {
+  font-weight: 700;
+}
+
+.SecurityView-badge {
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.SecurityView-chip--critical,
+.SecurityView-badge--critical {
+  color: var(--colorError);
+  background: color-mix(in srgb, var(--colorError) 14%, transparent);
+  border-color: color-mix(in srgb, var(--colorError) 35%, transparent);
+}
+
+.SecurityView-chip--high,
+.SecurityView-badge--high {
+  color: color-mix(in srgb, var(--colorError) 68%, var(--colorWarning));
+  background: color-mix(in srgb, var(--colorError) 9%, color-mix(in srgb, var(--colorWarning) 12%, transparent));
+  border-color: color-mix(in srgb, var(--colorError) 28%, var(--colorWarning));
+}
+
+.SecurityView-chip--medium,
+.SecurityView-badge--medium {
+  color: var(--colorWarning);
+  background: color-mix(in srgb, var(--colorWarning) 14%, transparent);
+  border-color: color-mix(in srgb, var(--colorWarning) 35%, transparent);
+}
+
+.SecurityView-chip--low,
+.SecurityView-badge--low {
+  color: var(--colorInfo, var(--primary));
+  background: color-mix(in srgb, var(--colorInfo, var(--primary)) 13%, transparent);
+  border-color: color-mix(in srgb, var(--colorInfo, var(--primary)) 32%, transparent);
+}
+
+.SecurityView-chip--unknown,
+.SecurityView-badge--unknown {
+  color: var(--textColorSecondary);
+  background: color-mix(in srgb, var(--textColorSecondary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--textColorSecondary) 28%, transparent);
+}
+
+.SecurityView-chip--fixed {
+  color: var(--colorSuccess);
+  background: color-mix(in srgb, var(--colorSuccess) 12%, transparent);
+  border-color: color-mix(in srgb, var(--colorSuccess) 28%, transparent);
+}
+
+.SecurityView-clean {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--colorSuccess);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.SecurityView-imageBody {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 12px 12px 43px;
+  border-top: 1px solid var(--borderColor);
+  background: color-mix(in srgb, var(--textColorPrimary) 2%, var(--contentColor));
+}
+
+.SecurityView-reportMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--textColorSecondary);
+  font-size: 12px;
+}
+
+.SecurityView-tableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--borderColor);
+  border-radius: 6px;
+  background: var(--contentColor);
+}
+
+.SecurityView-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.SecurityView-table th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--borderColor);
+  background: var(--tableHeaderBackground, var(--layoutTabsBackground));
+  color: var(--tableHeaderColor, var(--textColorSecondary));
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.SecurityView-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--borderColor);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.SecurityView-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.SecurityView-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--textColorPrimary) 3%, transparent);
+}
+
+.SecurityView-vulnTable td {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-size: 12px;
+}
+
+.SecurityView-vulnId {
+  font-weight: 600;
+}
+
+.SecurityView-vulnTitle,
+.SecurityView-findingDetail {
+  margin-top: 2px;
+  color: var(--textColorSecondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.SecurityView-findingTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.SecurityView-checkId {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--textColorPrimary) 9%, transparent);
+  color: var(--textColorSecondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.SecurityView-severityCell {
+  white-space: nowrap;
+}
+
+.SecurityView-resourceKind {
+  color: var(--textColorSecondary);
+}
+
+.SecurityView-resourceName {
+  font-weight: 600;
+}
+
+.SecurityView-sourceTag {
+  color: var(--textColorSecondary);
+  font-size: 12px;
+}
+
+.SecurityView-footer {
+  margin-top: auto;
+  padding-top: 4px;
+  color: var(--textColorSecondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+@media (max-width: 760px) {
+  .SecurityView-header {
+    flex-direction: column;
+  }
+
+  .SecurityView-imageHeader {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+
+  .SecurityView-imageCounts {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}

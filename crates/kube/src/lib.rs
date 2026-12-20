@@ -197,6 +197,7 @@ pub mod rolebindings;
 pub mod roles;
 pub mod schema;
 pub mod secrets;
+pub mod security;
 pub mod service_health;
 pub mod serviceaccounts;
 pub mod services;

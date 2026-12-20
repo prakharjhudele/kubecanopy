@@ -345,6 +345,22 @@ end-to-end to Rust commands/capabilities for real clusters:
     cached Rust client, retry once, and persist the choice; a notice in the
     error banner says TLS verification was skipped and offers **Verify TLS
     again**. No manual click is needed to connect.
+18. **Security view**: a per-cluster **Security** sidebar item (`/security`)
+    backed by the read-only `k8s.securityOverview` capability. The **Images**
+    tab reads Trivy Operator `VulnerabilityReport` resources
+    (`aquasecurity.github.io/v1alpha1`), showing severity totals per
+    workload/container image with expandable CVE details and fixed counts;
+    when Trivy Operator is absent it shows setup guidance and keeps the
+    built-in checks available. Failed checks from Trivy `ConfigAuditReport`
+    and `RbacAssessmentReport` are merged into the **Posture** tab alongside
+    built-in posture checks over workload pod templates (privileged
+    containers, added capabilities, host namespaces, HostPath volumes, root
+    and privilege-escalation settings, unpinned image tags) and RBAC
+    (wildcard rules, escalate/bind/impersonate verbs, pod exec/attach,
+    Secret reads, RBAC writes, cluster-admin and broad-group bindings). Every
+    source is best-effort: unreadable sources become warnings and the other
+    findings still render. Severity cards filter the active tab and search is
+    client-side.
 
 Because the read bridge is generic over Kubernetes API paths, every read-only
 Freelens list/detail/YAML screen using `KubeApi`/`KubeJsonApi` works the same

@@ -656,6 +656,9 @@ fn build_with(
     ));
     reg.register(srelens_kube::manifest::get_object_capability(cache.clone()));
     reg.register(srelens_kube::secrets::get_secret_capability(cache.clone()));
+    reg.register(srelens_kube::security::security_overview_capability(
+        cache.clone(),
+    ));
     reg.register(srelens_kube::manifest::apply_manifest_capability(
         cache.clone(),
     ));

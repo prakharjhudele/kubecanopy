@@ -2335,6 +2335,14 @@ async fn run_suite() {
         );
     }
 
+    // Security overview: read-only posture and Trivy Operator reports.
+    let security = h
+        .ok("k8s.securityOverview", json!({ "context": ctx }))
+        .await;
+    assert!(security["trivy"]["installed"].is_boolean());
+    assert!(security["posture"]["findings"].is_array());
+    assert!(security["posture"]["errors"].is_array());
+
     // === 7. Writes ==============================================================
     println!("=== writes ===");
     let out = h
